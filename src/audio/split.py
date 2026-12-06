@@ -33,6 +33,12 @@ class AudioSplitMixin:
         seconds = float(hours) * 3600
         if not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("Интервал разбиения должен быть положительным")
+        dashboard = getattr(self, "_dashboard_session", None)
+        ledger = getattr(dashboard, "telemetry", None)
+        if ledger is not None:
+            ledger.begin("split", 0)
+        if dashboard is not None:
+            dashboard.operation("Подготовка разбивки аудио", f"Интервал: {hours} ч")
         source_duration = self.get_decoded_audio_duration(temp_file)
         sample_rate = self.get_audio_sample_rate(temp_file)
         if source_duration is None or sample_rate <= 0:
@@ -48,13 +54,14 @@ class AudioSplitMixin:
         work_dir = Path(tempfile.mkdtemp(prefix=".split_", dir=split_dir))
         parts = [work_dir / f"part_{i:03d}.mp3" for i in range(len(boundaries) - 1)]
         succeeded = False
+        if ledger is not None:
+            ledger.set_total("split", len(parts))
         try:
             if self.cancel_flag.is_set():
                 raise CommandCancelledError("Разбиение отменено перед сохранением")
             if len(parts) == 1:
                 shutil.copyfile(temp_file, parts[0])
             else:
-                dashboard = getattr(self, "_dashboard_session", None)
                 if dashboard is not None:
                     dashboard.phase("Разбивка аудио на части")
                 # Each cut gets its own encoder and gapless metadata. MP3 packets
@@ -75,17 +82,32 @@ class AudioSplitMixin:
                         if count == 1:
                             raise RuntimeError("Пути к MP3 превышают длину команды Windows")
                         count //= 2
+                    if dashboard is not None:
+                        dashboard.operation("Разбивка аудио на части",
+                                            f"Части {offset + 1}–{stop} из {len(parts)} · "
+                                            f"готово: {offset}")
                     result = self.run_command(cmd, SPLIT_TIMEOUT_SEC, "split_audio_file", context)
                     if result.returncode != 0 or (result.stderr or "").strip():
                         raise RuntimeError(f"Ошибка FFmpeg при разбиении: {(result.stderr or '')[-500:]}")
                     offset = stop
+                    if ledger is not None:
+                        ledger.advance("split", offset)
 
-            for part, start, end in zip(parts, boundaries, boundaries[1:]):
+            if ledger is not None:
+                ledger.end("split")
+                ledger.begin("publish", len(parts))
+            for index, (part, start, end) in enumerate(zip(parts, boundaries, boundaries[1:]), 1):
+                if dashboard is not None:
+                    dashboard.operation("Проверка частей MP3", f"Часть {index} из {len(parts)}")
                 duration = self.get_decoded_audio_duration(part) if part.is_file() else None
                 if duration is None or round(duration * sample_rate) != end - start:
                     raise RuntimeError(f"Часть MP3 не прошла проверку декодирования: {part.name}")
+                if ledger is not None:
+                    ledger.advance("publish", index)
             if self.cancel_flag.is_set():
                 raise CommandCancelledError("Разбиение отменено перед сохранением")
+            if dashboard is not None:
+                dashboard.operation("Сохранение частей MP3", f"Всего частей: {len(parts)}")
             with self.file_lock:
                 targets = [self.make_unique_media_path(split_dir / f"{folder_name}_Часть_{i:03d}.mp3")
                            for i in range(1, len(parts) + 1)]
@@ -110,6 +132,9 @@ class AudioSplitMixin:
                                 rollback_error,
                             )
                     raise
+            if ledger is not None:
+                ledger.publication(targets, len(audio_files) if audio_files is not None else None)
+                ledger.end("publish")
             succeeded = True
             self.log(f"✅ Создано {len(parts)} частей", "SUCCESS")
         finally:

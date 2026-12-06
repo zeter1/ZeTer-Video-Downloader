@@ -28,6 +28,13 @@ class AudioMergeMixin:
         valid_files = [f for f in audio_files if Path(f).is_file()]
         if len(valid_files) != len(audio_files):
             raise FileNotFoundError("Часть входных MP3 отсутствует; неполное объединение отменено")
+        dashboard = getattr(self, "_dashboard_session", None)
+        ledger = getattr(dashboard, "telemetry", None)
+        if ledger is not None:
+            ledger.begin("merge", 1)
+            ledger.disk()
+        if dashboard is not None:
+            dashboard.operation("Подготовка объединения", f"MP3-файлов: {len(valid_files)}")
         durations = [self.get_audio_duration(f) for f in valid_files]
         if any(not math.isfinite(d) or d <= 0 for d in durations):
             raise RuntimeError("Не удалось определить длительность входных MP3")
@@ -67,6 +74,10 @@ class AudioMergeMixin:
             except tk.TclError:
                 requested_split_hours = MAX_SPLIT_HOURS
 
+            if dashboard is not None:
+                dashboard.operation("Объединение аудио", f"MP3-файлов: {len(valid_files)} · "
+                                    f"Длительность: {self.format_duration(total_duration)}",
+                                    duration=total_duration, output=f"{folder_name}_Объединенное.mp3" if not requested_split_hours else "Промежуточный общий MP3")
             r = self.run_command(
                 cmd, MERGE_TIMEOUT_SEC, "merge_audio_files",
                 {
@@ -92,6 +103,8 @@ class AudioMergeMixin:
                 )
                 raise RuntimeError("FFmpeg не смог объединить MP3")
 
+            if dashboard is not None:
+                dashboard.operation("Проверка объединённого MP3", f"MP3-файлов: {len(valid_files)}")
             merged_dur = self.get_audio_duration(str(temp_out))
             if (not temp_out.is_file() or not math.isfinite(merged_dur) or merged_dur <= 0
                     or abs(merged_dur - total_duration) >= AUDIO_DURATION_TOLERANCE_SEC):
@@ -103,16 +116,25 @@ class AudioMergeMixin:
                 raise CommandCancelledError("Объединение отменено перед сохранением")
             self.log(f"   После merge: {self.format_duration(merged_dur)}", "INFO")
 
+            if ledger is not None:
+                ledger.end("merge")
             if requested_split_hours > 0:
                 self.split_audio_file(temp_out, split_dir, folder_name, requested_split_hours,
                                       audio_files=audio_files)
             else:
+                if ledger is not None:
+                    ledger.begin("publish",1)
+                if dashboard is not None:
+                    dashboard.operation("Сохранение общего MP3", folder_name)
                 with self.file_lock:
                     final = self.make_unique_media_path(split_dir / f"{folder_name}_Объединенное.mp3")
                     self.prepare_batch_merge_receipt(audio_files, [(temp_out, final)])
                     if self.cancel_flag.is_set():
                         raise CommandCancelledError("Объединение отменено перед сохранением")
                     temp_out.rename(final)
+                if ledger is not None:
+                    ledger.publication([final], len(audio_files))
+                    ledger.end("publish")
                 self.log(f"✅ Создан: {final.name}", "SUCCESS")
 
             if temp_out.exists():

@@ -368,7 +368,7 @@ class DownloadFilesMixin:
                         and plain_download_path(original.parent, directory=True))):
                 subtitles = matching_download_subtitles(original)
             mp4_path = ensure_mp4_video(
-                self, str(original), expected_video_id=expected_video_id
+                self, str(original), expected_video_id=expected_video_id, url=url
             )
             if not mp4_path:
                 self.record_problem(

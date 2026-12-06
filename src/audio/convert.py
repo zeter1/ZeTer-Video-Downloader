@@ -31,7 +31,13 @@ class AudioConvertMixin:
                 video_files.append(path)
                 seen.add(resolved)
 
+        ledger = getattr(dashboard, "telemetry", None)
+        if ledger is not None:
+            ledger.disk()
+            ledger.begin("convert", len(video_files))
         if not video_files:
+            if ledger is not None:
+                ledger.end("convert", "skipped")
             self.log("⚠️ Нет видео текущей сессии для конвертации", "WARNING")
             return []
 
@@ -46,11 +52,15 @@ class AudioConvertMixin:
                 break
             if dashboard is not None:
                 dashboard.audio(video_file, "audio")
+                dashboard.operation("Подготовка MP3", f"{idx} из {len(video_files)} · {video_file.name}",
+                                    video=video_file)
             audio_dir.mkdir(parents=True, exist_ok=True)
             # Equal names/durations do not establish that an MP3 belongs to this video.
             audio_file = self.make_unique_media_path(audio_dir / f"{video_file.stem}.mp3")
 
             source_duration = self.get_media_duration(str(video_file))
+            if ledger is not None:
+                ledger.video_duration(video_file, source_duration)
             self.log(
                 f"[{idx}/{len(video_files)}] 🔄 {video_file.name} "
                 f"(длительность видео: {self.format_duration(source_duration)})",
@@ -116,6 +126,9 @@ class AudioConvertMixin:
                 if saved:
                     converted.append(saved)
                     continue
+                if dashboard is not None:
+                    dashboard.operation("Конвертация в MP3", f"{idx} из {len(video_files)} · {video_file.name}",
+                                        duration=max(0, source_duration), video=video_file, output=audio_file.name)
                 r = self.run_command(
                     cmd, CONVERT_TIMEOUT_SEC, "convert_video_to_audio",
                     {
@@ -131,6 +144,9 @@ class AudioConvertMixin:
                 # apad fills the remaining timeline. At loglevel error, stderr
                 # must be empty before we can accept a padded MP3.
                 ffmpeg_error = r.returncode != 0 or bool((r.stderr or "").strip())
+                if dashboard is not None:
+                    dashboard.operation("Проверка MP3", f"{idx} из {len(video_files)} · {video_file.name}",
+                                        video=video_file)
                 ok, reason, src_dur, out_dur = self.validate_converted_audio(
                     video_file, temp_audio_file, source_duration=source_duration
                 )
@@ -235,7 +251,11 @@ class AudioConvertMixin:
                               "audio_missing" if no_audio_stream else "audio_error")
                     reason = (failed_conversions[-1]["reason"] if len(failed_conversions) > failures_before else "")
                     dashboard.audio(video_file, status, converted[-1] if status == "done" else None, reason=reason)
+                if ledger is not None:
+                    ledger.advance("convert", len(converted)+len(failed_conversions), len(failed_conversions))
 
+        if ledger is not None and not self.cancel_flag.is_set():
+            ledger.end("convert", "partial" if failed_conversions or len(converted)<len(video_files) else "done")
         if self.cancel_flag.is_set():
             self.log(
                 f"🛑 Конвертация прервана: готово {len(converted)}/{len(video_files)}",

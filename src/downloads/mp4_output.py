@@ -19,7 +19,7 @@ from src.core.constants import DOWNLOAD_TIMEOUT_SEC
 from src.core.errors import CommandCancelledError
 
 
-def ensure_mp4_video(app, source_path: str, *, expected_video_id: Optional[str] = None) -> Optional[str]:
+def ensure_mp4_video(app, source_path: str, *, expected_video_id: Optional[str] = None, url=None) -> Optional[str]:
     """Return the original MP4 or a verified temporary MP4 for publication.
 
     Existing MP4 files are returned unchanged.  Non-MP4 files are first
@@ -63,6 +63,9 @@ def ensure_mp4_video(app, source_path: str, *, expected_video_id: Optional[str] 
     ready = False
     try:
         for operation, mode, codec_args in modes:
+            ledger = getattr(getattr(app, "_dashboard_session", None), "telemetry", None)
+            if ledger is not None:
+                ledger.event(url, "Перепаковка в MP4" if operation == "remux" else "Перекодирование в MP4")
             command = base_cmd + codec_args + ["-movflags", "+faststart", str(temp_target)]
             severity = "WARNING" if operation == "remux" else "ERROR"
             # Discard any bytes from the previous attempt before allowing a candidate.

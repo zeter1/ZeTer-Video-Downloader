@@ -63,6 +63,8 @@ class DownloadTaskMixin:
             result = self.run_yt_dlp_with_download_slot(url)
 
             if result and self.wait_for_file(result):
+                if dashboard is not None:
+                    dashboard.update(url, "checking")
                 is_valid, reason = self.validate_downloaded_video(result, url)
                 if is_valid:
                     self.log(f"✅ Проверка скачанного видео: {reason}", "SUCCESS")

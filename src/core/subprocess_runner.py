@@ -15,6 +15,7 @@ import time
 from src.core.constants import YT_DLP_HEARTBEAT_INTERVAL_SEC, YT_DLP_INACTIVITY_TIMEOUT_SEC, YT_DLP_PROGRESS_MIN_PERCENT_DELTA, YT_DLP_PROGRESS_STALL_TIMEOUT_SEC, YT_DLP_RUNTIME_MAX_CAPTURED_LINES, YT_DLP_ZERO_SPEED_STALL_TIMEOUT_SEC
 from src.core.errors import CommandCancelledError, CommandTimeoutError, ProblematicDownloadSkipped
 from src.core.windows_child_job import close_owned_process_job, launch_owned_process
+from src.core.ffmpeg_progress import AudioProgress
 
 
 _YTDLP_DIAGNOSTIC_LANDMARKS = (
@@ -59,6 +60,9 @@ class SubprocessRunnerMixin:
         diagnostic_lines: List[str] = []
         output_queue: queue.Queue = queue.Queue()
         context = dict(context or {})
+        ledger = getattr(getattr(self, "_dashboard_session", None), "telemetry", None)
+        if ledger is not None:
+            ledger.attempt(context.get("url"))
         progress_state = {
             "seen": False,
             "last_real_progress_time": started,
@@ -82,6 +86,8 @@ class SubprocessRunnerMixin:
                 if len(output_lines) > YT_DLP_RUNTIME_MAX_CAPTURED_LINES:
                     del output_lines[:len(output_lines) - YT_DLP_RUNTIME_MAX_CAPTURED_LINES]
                 last_output_time = time.time()
+                if ledger is not None:
+                    ledger.download_line(context.get("url"), clean)
                 progress_info = self.parse_ytdlp_progress_line(clean)
                 if progress_info:
                     progress_state["seen"] = True
@@ -397,9 +403,13 @@ class SubprocessRunnerMixin:
         proc: Optional[subprocess.Popen] = None
         stdout = ""
         stderr = ""
+        dashboard = getattr(self, "_dashboard_session", None)
+        progress = (AudioProgress(dashboard) if dashboard is not None and operation in
+                    {"convert_video_to_audio", "merge_audio_files"} else None)
         try:
+            actual_command = progress.command(command) if progress is not None else command
             proc = launch_owned_process(
-                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                actual_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding='utf-8', errors='replace',
                 env=self._utf8_subprocess_env(),
                 creationflags=self.subprocess_flags
@@ -417,8 +427,12 @@ class SubprocessRunnerMixin:
 
                 try:
                     stdout, stderr = proc.communicate(timeout=0.5)
+                    if progress is not None:
+                        progress.poll()
                     return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
                 except subprocess.TimeoutExpired:
+                    if progress is not None:
+                        progress.poll()
                     now = time.time()
                     if operation == "yt_dlp_download" and now - last_heartbeat >= 60:
                         elapsed = int(now - started)
@@ -458,6 +472,8 @@ class SubprocessRunnerMixin:
                 )
             raise
         finally:
+            if progress is not None:
+                progress.close()
             if proc is not None:
                 try:
                     close_owned_process_job(proc)

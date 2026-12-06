@@ -103,7 +103,7 @@ class UILayoutMixin:
         pulse = tk.Canvas(heading, width=18, height=18, bg=FOREST, highlightthickness=0)
         pulse.pack(side="left", padx=(0, 6))
         pulse.create_line(1, 10, 5, 10, 7, 4, 10, 14, 13, 8, 15, 10, 17, 10, fill=LIME, width=1.5)
-        ttk.Label(heading, text="Общий прогресс", style="HeroTitle.TLabel").pack(side="left")
+        ttk.Label(heading, text="Общий прогресс по этапам (оценка)", style="HeroTitle.TLabel").pack(side="left")
         actions = ttk.Frame(hero, style="Hero.TFrame")
         actions.grid(row=0, column=1, sticky="e", padx=(8, 0))
         self.cancel_btn = ttk.Button(actions, text="Отменить", style="Hero.TButton", command=self.cancel_download,
@@ -301,10 +301,19 @@ class UILayoutMixin:
         ttk.Label(self.split_frame, text="0 — без разбивки", style="Muted.TLabel").grid(
             row=1, column=0, sticky="w")
 
+        notifications = section("Уведомления")
+        self.completion_sound = tk.BooleanVar(value=self.settings.get("completion_sound",False))
+        ttk.Checkbutton(notifications,text="Звук при завершении",variable=self.completion_sound,
+                        style="SettingsSwitch.TCheckbutton",command=self._studio_save_completion_sound).pack(fill="x")
+
         diagnostics = section("Диагностика")
         self.write_problem_logs = tk.BooleanVar(value=self.settings.get("write_problem_logs", True))
         ttk.Checkbutton(diagnostics, text="Писать логи проблем", variable=self.write_problem_logs,
                         style="SettingsSwitch.TCheckbutton", command=self.on_problem_logging_change).pack(fill="x")
+
+    def _studio_save_completion_sound(self):
+        self.settings["completion_sound"]=self.completion_sound.get()
+        self.save_settings()
 
     def _studio_save_skip_downloaded(self):
         self.settings["skip_downloaded"] = self.skip_downloaded.get()

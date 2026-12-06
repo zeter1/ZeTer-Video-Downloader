@@ -130,6 +130,8 @@ class DownloadManagerMixin:
     def _run_download_session(self, urls: List[str]) -> dict:
         reset_queue_capabilities(self)
         dashboard = getattr(self, "_dashboard_session", None)
+        ledger = getattr(dashboard, "telemetry", None)
+        if ledger is not None: ledger.start_download(len(urls))
         # FIX #14: ThreadSafeList вместо plain list — устраняет гонку без list_lock
         downloaded_videos: ThreadSafeList = ThreadSafeList()
         failed_urls: ThreadSafeList = ThreadSafeList()
@@ -197,6 +199,8 @@ class DownloadManagerMixin:
                         f.cancel()
                     break
 
+        if ledger is not None and not self.cancel_flag.is_set():
+            ledger.end("download", "partial" if failed_urls.copy() or problematic_downloads.copy() else "done")
         if not self.cancel_flag.is_set():
             existing_videos = {}
             for url, path in self.batch_existing_videos().items():
@@ -280,6 +284,8 @@ class DownloadManagerMixin:
                         )
 
                     if self.has_batch_merge_result(converted):
+                        if ledger is not None:
+                            ledger.restored_merge(save_dir, getattr(self, "_batch", None), len(converted))
                         self.log("✅ Результат объединения восстановлен из журнала очереди", "SUCCESS")
                     else:
                         self.merge_audio_files(
@@ -287,6 +293,8 @@ class DownloadManagerMixin:
                             self.sanitize_filename(save_dir.name)
                         )
                 else:
+                    if ledger is not None:
+                        ledger.skip_merge()
                     self.log(
                         "⚠️ Объединение аудио не запускается: нет успешно сконвертированных MP3",
                         "WARNING"
@@ -549,6 +557,11 @@ class DownloadManagerMixin:
                 )
                 # The recovery list already accounts for history and missing recorded outputs.
                 self.download_settings_snapshot["skip_downloaded"] = False
+            dashboard = getattr(self, "_dashboard_session", None)
+            if dashboard is not None:
+                dashboard.telemetry.configure(len(urls), self.download_settings_snapshot["merge_audio"],
+                    self.download_settings_snapshot["split_hours"] > 0,
+                    retry=retry_audio_url is not None, directory=directory)
             if retry_audio_url is None:
                 thread = threading.Thread(target=self.download_manager, args=(urls,), daemon=True)
             else:

@@ -117,3 +117,8 @@ class DownloadProgressMixin:
         }.get(outcome, ("⚠️ Сессия завершена без подтверждённого результата", "WARNING"))
         self.log(f"{message}. Время: {self.format_duration(elapsed)}", level)
         self.show_completion_notification(outcome, elapsed)
+        if outcome != "cancelled" and getattr(self,"settings",{}).get("completion_sound") is True:
+            try:
+                self.root.bell()
+            except tk.TclError:
+                pass

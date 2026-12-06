@@ -15,6 +15,7 @@ from src.downloads.session_view import DOWNLOAD_PHASE
 from src.downloads.urls import download_url_issue
 from src.ui.queue_rows import QueueRow, QueueRows, open_video_link, web_address
 from src.ui.queue_thumbnails import QueueThumbnails
+from src.ui.processing_panel import ProcessingPanel, FileInspector, elapsed_text, bytes_text
 
 
 def download_speed(value):
@@ -34,7 +35,7 @@ def queue_file_available(path):
 
 STATUS = {
     "waiting": "Ожидает", "starting": "Подготовка", "downloading": "Скачивание",
-    "video": "Видео готово", "audio": "Создание MP3", "done": "MP4 и MP3 готовы",
+    "checking": "Проверка видео", "video": "Видео готово", "audio": "Создание MP3", "done": "MP4 и MP3 готовы",
     "skipped": "Уже скачано", "failed": "Не скачалось", "audio_error": "Ошибка MP3",
     "audio_missing": "Нет аудиодорожки",
     "problematic": "Пропущено", "cancelled": "Остановлено", "unfinished": "Не завершено",
@@ -44,7 +45,7 @@ READY = {"video", "done", "skipped"}
 AUDIO_ERRORS = {"audio_error", "audio_missing"}
 ERRORS = {"failed", "problematic", "unfinished", "invalid"} | AUDIO_ERRORS
 RETRY = {"failed", "problematic", "cancelled", "unfinished"}
-ACTIVE = {"starting", "downloading", "audio"}
+ACTIVE = {"starting", "downloading", "checking", "audio"}
 FILTERS = (
     ("Все", set(STATUS)),
     ("К обработке", {"waiting", "cancelled"}),
@@ -106,11 +107,41 @@ class DownloadDashboardMixin:
         self._dashboard_phase_action.grid(row=0, column=1, padx=(8, 0))
         self._dashboard_phase_action.grid_remove()
 
+        # A batch operation is not a video and remains visible regardless of table filters.
+        self._dashboard_operation_frame = operation = ttk.Frame(phase_bar, padding=(9, 6), relief="solid")
+        operation.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        operation.columnconfigure(0, weight=1)
+        self._dashboard_operation_title = ttk.Label(operation, style="QueuePhase.TLabel")
+        self._dashboard_operation_title.grid(row=0, column=0, sticky="w")
+        self._dashboard_operation_percent = ttk.Label(operation, style="Muted.TLabel")
+        self._dashboard_operation_percent.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self._dashboard_operation_detail = ttk.Label(operation, style="Muted.TLabel", width=1)
+        self._dashboard_operation_detail.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        self._dashboard_operation_detail.bind("<Configure>", lambda e:
+            self._dashboard_operation_detail.configure(wraplength=max(1, e.width - 2)))
+        self._dashboard_operation_bar = ttk.Progressbar(operation, maximum=100, mode="indeterminate")
+        self._dashboard_operation_bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        self._dashboard_operation_mode = None
+        self._dashboard_operation_metrics = ttk.Label(operation, style="Muted.TLabel", width=1)
+        self._dashboard_operation_metrics.grid(row=3,column=0,columnspan=2,sticky="ew",pady=(4,0))
+        self._dashboard_operation_metrics.bind("<Configure>", lambda e:
+            self._dashboard_operation_metrics.configure(wraplength=max(1,e.width-2)))
+        self._dashboard_ffmpeg_graph = tk.Canvas(operation,height=20,width=1,highlightthickness=0,bg="#eef3eb")
+        self._dashboard_ffmpeg_graph.grid(row=4,column=0,columnspan=2,sticky="ew",pady=(4,0))
+        self._dashboard_ffmpeg_graph.grid_remove()
+        self._dashboard_ffmpeg_samples = ()
+        self._dashboard_ffmpeg_graph.bind("<Configure>",lambda _:self._draw_ffmpeg_graph(self._dashboard_ffmpeg_samples,force=True))
+        operation.grid_remove()
+        self._processing_panel = ProcessingPanel(phase_bar,self)
+
         self._thumbnails = QueueThumbnails()
         self.root.bind("<Destroy>", self._close_dashboard, add="+")
         self._dashboard_table = QueueRows(parent, self._queue_row_actions, self._retry_queue_row_audio,
                                          self._thumbnails.images.get, self._thumbnails.request)
         self._dashboard_table.grid(row=3, column=0, sticky="nsew")
+        self._file_inspector = FileInspector(parent,self)
+        self._dashboard_table.canvas.bind("<Double-Button-1>", self._toggle_selected_file_details, add="+")
+        self._dashboard_table.canvas.bind("<space>", self._toggle_selected_file_details, add="+")
         foot = ttk.Frame(parent, padding=(14, 6))
         foot.grid(row=4, column=0, sticky="ew")
         self._dashboard_hint = tk.StringVar(master=self.root)
@@ -206,6 +237,78 @@ class DownloadDashboardMixin:
                 button.configure(text="")
                 button.grid_remove()
 
+    def _draw_queue_operation(self, operation):
+        frame = getattr(self, "_dashboard_operation_frame", None)
+        if frame is None:
+            return
+        bar = self._dashboard_operation_bar
+        if operation is None:
+            if self._dashboard_operation_mode is not None:
+                bar.stop()
+                self._dashboard_operation_mode = None
+                frame.grid_remove()
+            return
+        title, detail, pct, speed, _ = operation
+        mode = "indeterminate" if pct is None else "determinate"
+        if mode != self._dashboard_operation_mode:
+            bar.stop()
+            bar.configure(mode=mode, value=0)
+            if mode == "indeterminate":
+                bar.start(80)
+            self._dashboard_operation_mode = mode
+            frame.grid()
+        self._dashboard_operation_title.configure(text=title)
+        self._dashboard_operation_detail.configure(text=detail + (f" · Скорость: {speed}" if speed else ""))
+        self._dashboard_operation_percent.configure(text="В процессе…" if pct is None else f"{int(pct)}%")
+        if pct is not None:
+            bar.configure(value=pct)
+
+    def _toggle_selected_file_details(self, event=None):
+        url = self._dashboard_table.selected
+        if url is not None:
+            if event is not None and getattr(event,"num",None)==1:
+                if event.x >= self._dashboard_table._columns(self._dashboard_table.canvas.winfo_width())[2]:
+                    return
+            self._file_inspector.toggle(url)
+        return "break"
+
+    def _draw_processing_metrics(self, data):
+        panel = getattr(self,"_processing_panel",None)
+        if panel is None: return
+        panel.update(data)
+        op=data["operation"] if data else None
+        if op:
+            text=f"Прошло {elapsed_text(op['elapsed'])}"
+            text+=f" · Осталось ≈ {elapsed_text(op['eta'])}" if op["eta"] is not None else " · Остаток пока неизвестен"
+            if op["size"] is not None: text+=f" · Записано {bytes_text(op['size'])}"
+            if op["duration"]>0: text+=f" · Длительность {elapsed_text(op['duration'])}"
+            if op["output"]: text+=f" · Планируемый выход: {op['output']}"
+            if op["elapsed"]>=15 and op["duration"]>0 and op["eta"] is None:
+                text+=" · Нет свежей оценки FFmpeg"
+            self._draw_ffmpeg_graph(op["samples"])
+            self._dashboard_operation_metrics.configure(text=text)
+        else:
+            self._dashboard_operation_metrics.configure(text="")
+            self._draw_ffmpeg_graph(())
+
+    def _draw_ffmpeg_graph(self,samples,*,force=False):
+        graph=self._dashboard_ffmpeg_graph
+        if not force and samples==self._dashboard_ffmpeg_samples: return
+        self._dashboard_ffmpeg_samples=samples
+        if not samples:
+            graph.grid_remove()
+            return
+        graph.grid()
+        width,height=graph.winfo_width(),graph.winfo_height()
+        if width<=1 or height<=1: return
+        graph.delete("all")
+        peak=max(samples)
+        step=width/30
+        for i,speed in enumerate(reversed(samples)):
+            x=width-(i+1)*step
+            graph.create_rectangle(x,height-height*speed/peak,x+max(1,step-1),height,
+                                   fill="#63974b",outline="")
+
     def _close_dashboard(self, event):
         if event.widget is self.root:
             self._thumbnails.closed.set()
@@ -245,11 +348,21 @@ class DownloadDashboardMixin:
         else:
             phase, state = session.snapshot()
 
-        if working or session is not None:
+        operation = session.operation_snapshot() if working and session is not None else None
+        self._draw_queue_operation(operation)
+        processing = session.telemetry.snapshot() if session is not None else None
+        self._draw_processing_metrics(processing)
+        if processing is not None:
+            self.main_progress["maximum"] = 100
+            self.main_progress["value"] = processing["percent"]
+            self.progress_percent.configure(text=f"{processing['percent']}%" if processing["outcome"]=="completed" else f"≈{processing['percent']}%")
+        elif working or session is not None:
             current, total = self.completed_files.value(), self.total_files.value()
             self.main_progress["value"] = current
             self.progress_percent.configure(text=f"{int(100 * current / total) if total else 0}%")
-            if working and phase == DOWNLOAD_PHASE and total:
+        if working and phase == DOWNLOAD_PHASE:
+            current, total = self.completed_files.value(), self.total_files.value()
+            if total:
                 phase += f"   ·   Видео обработано: {current} из {total}"
 
         if self._dashboard_title_results is not None:
@@ -289,7 +402,8 @@ class DownloadDashboardMixin:
         selected_filter = self._dashboard_filter.get()
         allowed = dict(FILTERS)[selected_filter]
         filtered_count = sum(status in allowed for status, _ in rows.values())
-        visible = tuple((url, label, status, progress.get(url, (None, ""))[0] if status == "downloading" else None)
+        visible = tuple((url, label, status, progress.get(url, (None, ""))[0] if status == "downloading"
+                         else operation[2] if status == "audio" and operation and operation[4] == url else None)
                         for url, (status, label) in rows.items()
                         if status in allowed and (term in label.casefold() or term in url.casefold()))
         totals = tuple(sum(status in allowed for status, label in rows.values())
@@ -298,12 +412,22 @@ class DownloadDashboardMixin:
         self._set_queue_phase(phase, working and any(status in ACTIVE for status, _ in rows.values()), result)
         self._dashboard_clear_search.state(["!disabled" if self._dashboard_search.get() else "disabled"])
         self._dashboard_rows = rows
+        inspector = getattr(self,"_file_inspector",None)
+        if inspector is not None:
+            inspector.update(session,rows)
         query = selected_filter, term
         error_videos = frozenset(
             url for url, _, status, _ in visible
             if status in AUDIO_ERRORS and session is not None and session.media_paths(url)[0] is not None
         )
-        key = visible, totals, query, working, error_videos
+        activities = {}
+        if session is not None and working:
+            for url, _, status, _ in visible:
+                if status in {"starting","downloading","checking"}:
+                    activity = session.telemetry.activity_snapshot(url)
+                    if activity:
+                        activities[url] = activity
+        key = visible, totals, query, working, error_videos, tuple(activities.items())
         if key == self._dashboard_last:
             if thumbnails_changed:
                 self._dashboard_table.redraw()
@@ -321,15 +445,16 @@ class DownloadDashboardMixin:
                 "В этом фильтре нет файлов" if rows else "Добавьте ссылки или плейлист")
         self._dashboard_hint.set(hint)
         self._dashboard_table.update_rows(tuple(
-            QueueRow(url, title, STATUS[status],
+            QueueRow(url, title, activities.get(url, ("", ""))[0] or STATUS[status],
                      ("#8d361d", "#cb704e") if status in ERRORS else
                      ("#315f22", "#75a45f") if status in ACTIVE else ("#536157", ""),
-                     max(0, min(100, pct)) if pct is not None else None,
+                     max(0, min(100, pct)) if pct is not None and activities.get(url, ("", ""))[0] not in
+                     {"Сборка MP4", "Подготовка MP4", "Повтор yt-dlp", "Перекодирование MP4", "Перепаковка MP4"} else None,
                      self.extract_video_id(url) if status in {"downloading", "video", "audio", "done"}
                      and self.is_youtube_url(url) else None,
                      "Повторить MP3" if status == "audio_error" and url in error_videos
                      and self.can_retry_queue_audio(url) else None,
-                     "MP4 сохранён" if url in error_videos else "")
+                     "MP4 сохранён" if url in error_videos else activities.get(url, ("", ""))[1])
             for url, title, status, pct in visible
         ), reset_scroll=query != self._dashboard_query)
         self._dashboard_query = query
@@ -366,6 +491,9 @@ class DownloadDashboardMixin:
         status, _ = self._dashboard_rows[url]
         session = getattr(self, "_dashboard_session", None)
         actions = []
+        inspector = getattr(self,"_file_inspector",None)
+        if inspector is not None:
+            actions.append(("Подробнее об обработке",lambda: inspector.toggle(url)))
         if status in AUDIO_ERRORS:
             if status == "audio_error" and self._can_retry_queue_row(session, url):
                 actions.append(("Повторить MP3", lambda: self._retry_queue_row_audio(url)))

@@ -89,6 +89,7 @@ class SettingsMixin:
             "skip_downloaded": True,
             "write_problem_logs": True,
             "auto_check_updates": True,
+            "completion_sound": False,
             "proxy_enabled": False,
             "proxy_url": "",
             "merge_audio": False,
@@ -125,6 +126,7 @@ class SettingsMixin:
             self.settings.get("write_problem_logs", True)
         )
         self.settings["auto_check_updates"] = bool(self.settings.get("auto_check_updates", True))
+        self.settings["completion_sound"] = self.settings.get("completion_sound") is True
         self.problem_logging_enabled = self.settings["write_problem_logs"]
         # После полной загрузки настроек синхронизируем файловые обработчики логгера.
         if hasattr(self, "file_logger"):

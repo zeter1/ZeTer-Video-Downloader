@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from threading import Lock
+from src.downloads.processing_ledger import ProcessingLedger, ROW_EVENTS
 
 DOWNLOAD_PHASE = "Скачивание видео"
 
@@ -18,10 +19,41 @@ class DownloadSessionView:
         self._audio_errors = {}
         self._result = None
         self._phase = DOWNLOAD_PHASE
+        self._operation = None
+        self.telemetry = ProcessingLedger()
 
     def phase(self, label):
         with self._lock:
+            if label != self._phase:
+                self._operation = None
+                self.telemetry.clear_operation()
             self._phase = label
+
+    def operation(self, title, detail="", *, duration=0, video=None, output=None):
+        """One sequential audio operation; not a fake URL or video row."""
+        with self._lock:
+            if self._result is not None or self._phase.startswith("Останавливаю"):
+                return
+            url = self._video_urls.get(Path(video)) if video is not None else None
+            self._operation = (title, detail, None, "", url, duration)
+            self.telemetry.operation(title, detail, duration, output)
+            if url is not None:
+                self.telemetry.event(url, title)
+
+    def operation_sample(self, seconds, speed):
+        with self._lock:
+            if self._operation is None:
+                return
+            title, detail, old, _, url, duration = self._operation
+            pct = old
+            if seconds is not None and duration > 0:
+                pct = max(old or 0, min(99, max(0, 100 * seconds / duration)))
+            self._operation = (title, detail, pct, speed, url, duration)
+            self.telemetry.sample(seconds, speed)
+
+    def operation_snapshot(self):
+        with self._lock:
+            return self._operation[:5] if self._operation is not None else None
 
     def update(self, url, status, path=None):
         with self._lock:
@@ -33,18 +65,25 @@ class DownloadSessionView:
                     self._video_urls.pop(self._video_paths.get(url), None)
                     self._audio_paths.pop(url, None)
                     self._audio_errors.pop(url, None)
+                    self.telemetry.forget(url)
                 self._video_paths[url] = key
                 self._video_urls[key] = url
                 title = key.stem
             self._rows[url] = (status, title)
+            self.telemetry.event(url, ROW_EVENTS.get(status, status))
+            if path is not None and status in {"video","audio"}:
+                self.telemetry.source(url, path, "MP4")
+            self.telemetry.download_done(status, url)
 
     def audio(self, video, status, audio_path=None, *, reason=""):
         with self._lock:
             url = self._video_urls.get(Path(video))
             if url is not None:
                 self._rows[url] = status, self._rows[url][1]
+                self.telemetry.event(url, ROW_EVENTS.get(status, status))
                 if audio_path is not None:
                     self._audio_paths[url] = Path(audio_path)
+                    self.telemetry.source(url, audio_path, "MP3")
                 if status == "done":
                     self._audio_errors.pop(url, None)
                 elif reason:
@@ -64,6 +103,7 @@ class DownloadSessionView:
             if url is not None:
                 self._video_paths.pop(url, None)
                 self._audio_paths.pop(url, None)
+                self.telemetry.forget(url)
 
     def for_audio_retry(self, url):
         with self._lock:
@@ -88,7 +128,7 @@ class DownloadSessionView:
         with self._lock:
             for url in self._run_urls:
                 status, title = self._rows[url]
-                if status in {"waiting", "starting", "downloading", "audio"}:
+                if status in {"waiting", "starting", "downloading", "checking", "audio"}:
                     self._rows[url] = (unfinished, title)
             statuses = [self._rows[url][0] for url in self._run_urls]
             self._result = (
@@ -97,6 +137,8 @@ class DownloadSessionView:
                     for status in statuses),
             )
             self._phase = labels.get(outcome, "Сессия завершена")
+            self._operation = None
+            self.telemetry.finish(outcome)
 
     def snapshot(self):
         with self._lock:
