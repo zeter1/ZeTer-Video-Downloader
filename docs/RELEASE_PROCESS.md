@@ -6,7 +6,7 @@
 
 ## 1. Что происходит при push
 
-- `push` в `main` / `pull_request`: офлайн-проверки Python в Linux (**за исключением Markdown и `docs/**`** благодаря `paths-ignore`).
+- `push` в `main` / `pull_request` в `main`: офлайн-проверки Python в Linux. Успешный запуск публикует покрытие пакета `src` в файле `coverage.xml` внутри артефакта `zeter-coverage`.
 - `workflow_dispatch`: запускает тесты и сборку Windows.
 - `push` с `[package]` в сообщении коммита: после успешных тестов запускает Windows packaging и публикацию GitHub Release. В этом **же коммите** должен быть обновлён `RELEASE_NOTES_RU.md`; иначе release job завершится ошибкой.
 - **Обычный docs-коммит не должен запускать Windows packaging.** Не добавляйте `[package]` в сообщение без необходимости.
@@ -17,7 +17,7 @@
 
 | Этап | Проверяется | Что **не** доказывает |
 | --- | --- | --- |
-| Ubuntu `test` | `compileall`, `unittest discover` | Работу Windows GUI, скачивание с живых сайтов |
+| Ubuntu `test` | `compileall`, `unittest discover`, отчёт покрытия `src` | Работу Windows GUI, скачивание с живых сайтов |
 | Windows `package-windows` | Второй прогон тестов, доступность yt-dlp / Deno / FFmpeg / ffprobe, PyInstaller | Работу всех исходных сайтов и любой пользовательской конфигурации |
 | Packaged smoke | `ZeTer-Video-Downloader.exe --self-test` и SHA-256 | Реальное скачивание, запуск всех диалогов Tk, обновление установленного EXE |
 | `publish-release` | Публикацию точно собранных EXE и `.sha256.txt` | Безопасность бинарника сверх имеющихся проверок, цифровую подпись |

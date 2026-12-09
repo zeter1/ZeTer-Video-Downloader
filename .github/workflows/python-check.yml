@@ -3,14 +3,8 @@ name: Python checks
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
   pull_request:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
   workflow_dispatch:
 
 permissions:
@@ -36,14 +30,24 @@ jobs:
           cache-dependency-path: requirements.txt
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt "coverage==7.18.0"
 
       - name: Compile Python sources
         run: python -m compileall -q "ZeTer Video Downloader .py" problem_log_validator.py src scripts tests
 
       - name: Run offline regression tests
-        run: python -m unittest discover -s tests -v
+        run: python -m coverage run --branch --source=src -m unittest discover -s tests -v
 
+      - name: Generate Cobertura report
+        run: python -m coverage xml -o coverage.xml
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: zeter-coverage
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 30
 
   package-windows:
     needs: test
