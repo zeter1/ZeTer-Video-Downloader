@@ -104,6 +104,80 @@ class ResumeMediaPartsTests(unittest.TestCase):
         self.assertFalse(created['part'].exists())
         self.assertFalse(created['index'].exists())
 
+    def test_restart_recovers_ready_mp4_without_network(self):
+        first = SyntheticDownloader(self.root, Mock())
+        self.video_dir.mkdir()
+        workspace = first.open_video_download_workspace(self.video_dir, self.url, None)
+        ready = workspace / f"ZVD-{workspace.name[10:18]} [native-https+https-137+140] ready.mp4"
+        ready.write_bytes(b"finished" * 500)
+        (workspace / ".preserve_download").touch()
+        second = SyntheticDownloader(self.root, Mock(side_effect=AssertionError("network not allowed")))
+        second.has_audio_stream = Mock(return_value=True)
+        result = second.method_yt_dlp(self.url)
+        self.assertEqual(Path(result), self.video_dir / "ready.mp4")
+        self.assertEqual(Path(result).read_bytes(), b"finished" * 500)
+        second.run_command.assert_not_called()
+
+    def test_saved_video_component_not_published_as_finished(self):
+        first = SyntheticDownloader(self.root, Mock())
+        self.video_dir.mkdir()
+        workspace = first.open_video_download_workspace(self.video_dir, self.url, None)
+        component = workspace / f"ZVD-{workspace.name[10:18]} [native-https+https-137+140] ready.f137.mp4"
+        component.write_bytes(b"component" * 500)
+        def downloaded(command, *_args):
+            selected = self.media_path(command)
+            selected.write_bytes(b"video" * 500)
+            return subprocess.CompletedProcess(command, 0, f"[ZVD_RESULT] {selected}", "")
+        second = SyntheticDownloader(self.root, downloaded)
+        second.has_audio_stream = Mock(return_value=True)
+        self.assertEqual(Path(second.method_yt_dlp(self.url)).name, "ready.mp4")
+        second.has_audio_stream.assert_not_called()
+
+    def test_restart_uses_productive_strategy_and_original_title(self):
+        from src.downloads.youtube_resume import remember_strategy, prefer_saved_strategy
+        from src.downloads.youtube_command import build_ytdlp_download_command
+        app = SyntheticDownloader(self.root, Mock())
+        self.video_dir.mkdir()
+        workspace = app.open_video_download_workspace(self.video_dir, self.url, None)
+        working = {"name": "working", "args": []}
+        failed = {"name": "failed", "args": []}
+        remember_strategy(workspace, working)
+        part = workspace / f"ZVD-{workspace.name[10:18]} [native-https-18] old title.mp4.part"
+        part.write_bytes(b"partial bytes")
+        remember_strategy(workspace, failed)
+        self.assertEqual(prefer_saved_strategy(workspace, [failed, working]), [working, failed])
+        command, *_ = build_ytdlp_download_command(app, self.url, working, [], workspace, [])
+        self.assertTrue(command[command.index("-o") + 1].endswith("old title.%(ext)s"))
+        self.assertEqual(part.read_bytes(), b"partial bytes")
+
+    def test_prefer_exact_native_format_only_at_target_resolution(self):
+        from src.downloads.youtube_resume import preferred_saved_format_selector, resume_plan_changed
+        app = SyntheticDownloader(self.root, Mock())
+        self.video_dir.mkdir()
+        workspace = app.open_video_download_workspace(self.video_dir, self.url, None)
+        part = workspace / f"ZVD-{workspace.name[10:18]} [native-https+https-137+140-1] title.f137.mp4.part"
+        part.write_bytes(b"partial bytes")
+        selector = preferred_saved_format_selector(workspace, "ru")
+        self.assertIn("[format_id=137][height=1080][height<=1080]", selector)
+        self.assertIn("[format_id=140-1][protocol=https]", selector)
+        previous = [{"name": part.name}]
+        self.assertFalse(resume_plan_changed("[DOWNLOAD_PLAN] format_id=137+140-1 protocol=https+https", previous))
+        self.assertTrue(resume_plan_changed("[DOWNLOAD_PLAN] format_id=299+140-1 protocol=https+https", previous))
+        self.assertTrue(resume_plan_changed("[DOWNLOAD_PLAN] format_id=137+140-1 protocol=https+https", previous, external=True))
+
+    def test_invalid_saved_mp4_is_not_published_or_deleted(self):
+        from src.downloads.youtube_resume import recover_completed_video
+        app = SyntheticDownloader(self.root, Mock())
+        self.video_dir.mkdir()
+        workspace = app.open_video_download_workspace(self.video_dir, self.url, None)
+        ready = workspace / f"ZVD-{workspace.name[10:18]} [native-https+https-137+140] bad.mp4"
+        ready.write_bytes(b"corrupt")
+        app.has_audio_stream = Mock(return_value=True)
+        app.validate_downloaded_video.return_value = (False, "bad file")
+        self.assertEqual(recover_completed_video(app, workspace, self.video_dir, self.url, None), (False, None))
+        self.assertEqual(ready.read_bytes(), b"corrupt")
+        self.assertFalse(list(self.video_dir.glob("*.mp4")))
+
     def test_publish_selected_subtitles_with_video_collision(self):
         self.video_dir.mkdir()
         old_video = self.video_dir / 'Моё видео.mp4'

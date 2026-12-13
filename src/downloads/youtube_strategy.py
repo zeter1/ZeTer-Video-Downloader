@@ -3,6 +3,7 @@
 Автоматически выделено из прежнего модуля video_download.py без изменения тел методов.
 """
 
+import re
 from typing import Dict
 from typing import List
 from typing import Tuple
@@ -52,7 +53,8 @@ class YouTubeStrategyMixin:
             "удаленный хост принудительно разорвал",
             "удалённый хост принудительно разорвал",
         )
-        return any(marker in lowered for marker in markers)
+        return (any(marker in lowered for marker in markers)
+                or bool(re.search(r"\d+ bytes read, \d+ more expected", lowered)))
 
 
     def _updated_youtube_network_failure_counts(

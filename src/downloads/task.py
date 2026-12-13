@@ -32,7 +32,7 @@ class DownloadTaskMixin:
     def download_single_video(self, url: str, index: int,
                                downloaded_videos: ThreadSafeList,
                                failed_urls: ThreadSafeList,
-                               problematic_downloads: ThreadSafeList) -> None:
+                               problematic_downloads: ThreadSafeList, *, count_progress: bool = True) -> None:
         dashboard = getattr(self, "_dashboard_session", None)
         status = "failed"
         ready_path = None
@@ -161,17 +161,20 @@ class DownloadTaskMixin:
                 if self.cancel_flag.is_set() and status == "failed":
                     status = "cancelled"
                 dashboard.update(url, status, ready_path)
-            if not self.cancel_flag.is_set():
+            if count_progress and not self.cancel_flag.is_set():
                 self.update_progress()
 
 
     def download_single_video_task(self, url: str, index: int,
                                     downloaded_videos: ThreadSafeList,
                                     failed_urls: ThreadSafeList,
-                                    problematic_downloads: ThreadSafeList) -> None:
+                                    problematic_downloads: ThreadSafeList, *, count_progress: bool = True) -> None:
         thread = threading.current_thread()
         self.download_threads.append(thread)
         try:
-            self.download_single_video(url, index, downloaded_videos, failed_urls, problematic_downloads)
+            if count_progress:
+                self.download_single_video(url, index, downloaded_videos, failed_urls, problematic_downloads)
+            else:
+                self.download_single_video(url, index, downloaded_videos, failed_urls, problematic_downloads, count_progress=False)
         finally:
             self.download_threads.remove(thread)

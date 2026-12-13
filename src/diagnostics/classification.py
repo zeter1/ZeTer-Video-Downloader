@@ -35,9 +35,13 @@ class DiagnosticsClassificationMixin:
             return "yt_dlp_postprocessing_conversion_failed"
         if any(marker in normalized for marker in (
             "sign in", "not a bot", "private video", "members-only",
-            "age-restricted", "login required", "cookies",
+            "age-restricted", "login required", "cookie database", "could not copy chrome cookie",
         )):
             return "youtube_auth_required"
+        if any(f"http error {code}" in normalized for code in (429, 500, 502, 503, 504)):
+            return "network_http_transient"
+        if re.search(r"\d+ bytes read, \d+ more expected", normalized):
+            return "network_connection_reset"
         if "http error 403" in normalized or "forbidden" in normalized:
             return "youtube_http_403"
         if "decryption_failed_or_bad_record_mac" in normalized or "bad record mac" in normalized:
@@ -103,7 +107,7 @@ class DiagnosticsClassificationMixin:
         # Для категории сначала используем последнюю причину. Полный вывод нужен
         # только как fallback, иначе ранний SSL retry маскирует итоговый HTTP 403.
         text = "\n".join((operation or "", message or "", terminal_error)).lower()
-        if error_code == "unknown":
+        if error_code == "unknown" and operation not in {"yt_dlp_download_attempt", "yt_dlp_download_failed_all_strategies"}:
             text = full_text
         category = "unknown"
         next_checks = [
@@ -125,7 +129,7 @@ class DiagnosticsClassificationMixin:
                 "Проверить ffmpeg command line/ошибки merger; не считать полную загрузку 100% успешным видео до merge+ffprobe.",
                 "Проверить target_files_after_attempt: остались ли отдельные video/audio части после неудачного merge.",
             ])
-        elif any(x in text for x in (
+        elif error_code in {"network_http_transient", "network_connection_reset", "network_timeout", "network_tls_error", "tls_bad_record_mac"} or any(x in text for x in (
             "ssl:", "unexpected_eof", "eof occurred", "connection reset",
             "connectionreseterror", "connection aborted", "timed out", "timeout",
             "handshake failure", "aria2c exited",
@@ -155,7 +159,7 @@ class DiagnosticsClassificationMixin:
                 "Проверить строку -f и сортировку -S в command_details.args.",
                 "Сравнить requested quality с доступными форматами YouTube для этого video_id.",
             ])
-        elif any(x in text for x in ("sign in", "private video", "members-only", "age-restricted", "cookies", "not a bot")):
+        elif any(x in text for x in ("sign in", "private video", "members-only", "age-restricted", "cookie database", "could not copy chrome cookie", "not a bot")):
             category = "auth_or_cookies"
             next_checks.extend([
                 "Проверить по stderr, запрошена ли авторизация для этой ссылки.",

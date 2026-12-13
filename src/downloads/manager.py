@@ -18,8 +18,8 @@ from src.core.constants import DEFAULT_PROXY_EXAMPLE, LOG_CATEGORY_DOWNLOAD_FAIL
 from src.core.errors import CommandCancelledError
 from src.core.session_settings import session_setting
 from src.core.settings import normalize_audio_quality
-from src.downloads.session_view import DownloadSessionView
-from src.downloads.youtube_queue_policy import reset_queue_capabilities
+from src.downloads.session_view import initialize_download_progress
+from src.downloads.youtube_queue_policy import reset_queue_capabilities, retry_deferred_downloads
 
 
 class DownloadManagerMixin:
@@ -131,7 +131,12 @@ class DownloadManagerMixin:
         reset_queue_capabilities(self)
         dashboard = getattr(self, "_dashboard_session", None)
         ledger = getattr(dashboard, "telemetry", None)
-        if ledger is not None: ledger.start_download(len(urls))
+        if ledger is not None:
+            restored = getattr(self, "_resume_completed_urls", ())
+            if restored:
+                ledger.start_download(len(urls) + len(restored), restored_urls=restored)
+            else:
+                ledger.start_download(len(urls))
         # FIX #14: ThreadSafeList вместо plain list — устраняет гонку без list_lock
         downloaded_videos: ThreadSafeList = ThreadSafeList()
         failed_urls: ThreadSafeList = ThreadSafeList()
@@ -174,7 +179,7 @@ class DownloadManagerMixin:
                     self.update_progress()
                     continue
                 future = executor.submit(
-                    self.download_single_video_task, url, i,
+                    self.download_single_video_task, url, i + len(getattr(self, "_resume_completed_urls", ())),
                     downloaded_videos, failed_urls, problematic_downloads
                 )
                 futures[future] = url
@@ -199,6 +204,7 @@ class DownloadManagerMixin:
                         f.cancel()
                     break
 
+        retry_deferred_downloads(self, urls, downloaded_videos, failed_urls, problematic_downloads)
         if ledger is not None and not self.cancel_flag.is_set():
             ledger.end("download", "partial" if failed_urls.copy() or problematic_downloads.copy() else "done")
         if not self.cancel_flag.is_set():
@@ -480,18 +486,8 @@ class DownloadManagerMixin:
                 "INFO"
             )
 
-        status_urls = [retry_audio_url] if retry_audio_url is not None else urls
-        self.total_files.reset(len(status_urls))
-        self.completed_files.reset(0)
-        if hasattr(self, "studio_queue_parent"):
-            previous = getattr(self, "_dashboard_session", None)
-            if retry_audio_url is not None and previous is not None:
-                self._dashboard_session = previous.for_audio_retry(retry_audio_url)
-            else:
-                self._dashboard_session = DownloadSessionView(status_urls, already_done)
-                if retry_audio_url is not None:
-                    self._dashboard_session.phase("Создание MP3")
-                    self._dashboard_session.update(retry_audio_url, "audio")
+        status_urls, display_total = initialize_download_progress(
+            self, urls, already_done, resume_urls=resume_urls, retry_audio_url=retry_audio_url)
         self.download_start_time = time.time()
         with self.youtube_strategy_state_lock:
             self.youtube_primary_auth_failure_count = 0
@@ -501,9 +497,9 @@ class DownloadManagerMixin:
         self.download_btn.config(state=tk.DISABLED)
         self.cancel_btn.config(state=tk.NORMAL)
         self.main_progress_frame.grid()
-        self.main_progress['value'] = 0
-        self.main_progress['maximum'] = max(1, len(status_urls))
-        self.update_main_progress(0)
+        self.main_progress['maximum'] = max(1, display_total)
+        self.main_progress['value'] = self.completed_files.value()
+        self.update_main_progress(self.completed_files.value())
 
         if retry_audio_url is not None:
             self.log("▶ Повторяю создание MP3 из выбранного сохранённого видео.", "INFO")
@@ -559,7 +555,7 @@ class DownloadManagerMixin:
                 self.download_settings_snapshot["skip_downloaded"] = False
             dashboard = getattr(self, "_dashboard_session", None)
             if dashboard is not None:
-                dashboard.telemetry.configure(len(urls), self.download_settings_snapshot["merge_audio"],
+                dashboard.telemetry.configure(display_total if retry_audio_url is None else len(urls), self.download_settings_snapshot["merge_audio"],
                     self.download_settings_snapshot["split_hours"] > 0,
                     retry=retry_audio_url is not None, directory=directory)
             if retry_audio_url is None:

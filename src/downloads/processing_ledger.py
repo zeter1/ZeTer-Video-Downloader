@@ -90,9 +90,11 @@ class ProcessingLedger:
                 if stage["total"]:
                     stage["peak"]=max(stage["peak"],done/stage["total"])
 
-    def start_download(self,total):
+    def start_download(self,total, *, restored_urls=()):
         self.disk()
         self.begin("download",total)
+        for url in restored_urls:
+            self.download_done("skipped", url)
 
     def restored_merge(self,directory,batch,count):
         for key in ("merge","split","publish"):

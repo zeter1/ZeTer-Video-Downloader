@@ -35,6 +35,7 @@ def report_failed_attempt(
     strategy_count: int,
     download_temp_dir,
     expected_video_id: str,
+    progressed: bool = False,
 ) -> FailedAttemptReport:
     combined_error = "\n".join(
         part for part in (result.stderr, result.stdout) if part
@@ -46,19 +47,21 @@ def report_failed_attempt(
         returncode=result.returncode,
         diagnostic_landmarks=landmarks,
     )
-    last_error = combined_error[-3000:] if combined_error else "Неизвестная ошибка"
+    last_error = failure_message_evidence("\n".join([combined_error, *landmarks]))[-3000:] or "Unknown yt-dlp failure"
 
     if strategy["name"] == "EJS GitHub stable auto quality":
         app._note_youtube_primary_strategy_result(False, last_error)
 
     network_failure_count, slow_network_failure_count, is_network_error = (
         app._updated_youtube_network_failure_counts(
-            failure_message_evidence(last_error),
+            last_error,
             elapsed_sec,
             network_failure_count,
             slow_network_failure_count,
         )
     )
+    if is_network_error and progressed:
+        network_failure_count = slow_network_failure_count = 0
     attempt_summaries.append(build_attempt_summary(
         attempt=attempt,
         strategy_name=strategy["name"],
@@ -84,6 +87,7 @@ def report_failed_attempt(
             "network_failure_count": network_failure_count,
             "slow_network_failure_count": slow_network_failure_count,
             "is_network_error": is_network_error,
+            "download_progress_preserved": progressed,
             "will_retry": will_retry,
             "remaining_strategy_count": max(0, strategy_count - attempt),
             "failure_analysis": analysis,

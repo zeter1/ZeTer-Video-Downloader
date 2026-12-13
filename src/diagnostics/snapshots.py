@@ -21,6 +21,7 @@ import traceback
 import urllib.request
 import urllib.parse
 
+from src.downloads.youtube_retry import is_terminal_failure_line
 from src.core.constants import PROBLEM_LOG_FORMAT_VERSION, PROBLEM_LOG_HEAD_CHARS, PROBLEM_LOG_RECENT_LINES, PROBLEM_LOG_SCHEMA_VERSION, PROBLEM_LOG_TAIL_CHARS
 
 
@@ -481,11 +482,19 @@ class DiagnosticsSnapshotsMixin:
             str(exception) if exception else "",
             stdout,
             stderr,
+            (context.get("failure_analysis") or {}).get("terminal_error")
+                if isinstance(context.get("failure_analysis"), dict) else None,
             context.get("last_error"),
         ):
             if not value:
                 continue
             lines = [line.strip() for line in str(value).splitlines() if line.strip()]
+            terminal = [line for line in lines if is_terminal_failure_line(line)]
+            if terminal:
+                marked_candidates.append(terminal[-1])
+                continue
+            lines = [line for line in lines if not line.casefold().startswith((
+                '[debug]', '[info]', '[download_plan]', 'file ', 'self.', 'return ', 'raise ', 'error=', 'traceback'))]
             marked = [
                 line for line in lines
                 if any(marker in line.casefold() for marker in (

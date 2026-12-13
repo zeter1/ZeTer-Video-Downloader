@@ -10,7 +10,7 @@ import time
 import traceback
 
 from src.core.constants import DOWNLOAD_TIMEOUT_SEC, YT_DLP_NETWORK_RETRY_PAUSE_SEC
-from src.core.download_temp import plain_download_path
+from src.core.download_temp import plain_download_path, download_workspace_sizes, download_workspace_progress
 from src.core.errors import CommandCancelledError, ProblematicDownloadSkipped
 from src.downloads.youtube_attempt import build_attempt_context, log_first_attempt, prepare_download_setup
 from src.downloads.youtube_command import build_ytdlp_download_command
@@ -26,6 +26,7 @@ from src.downloads.youtube_retry import (
     has_auth_error, has_critical_error, has_youtube_retry_error,
 )
 from src.downloads.youtube_strategy_catalog import build_ytdlp_strategy_plan
+from src.downloads.youtube_resume import recover_completed_video, prefer_saved_strategy, remember_strategy
 from src.downloads.youtube_queue_policy import RetryBudget, auth_scope, queue_capabilities
 from src.downloads.youtube_candidate_formats import (
     exclude_downloaded_lower_formats, quality_catalog_miss, quality_catalog_scope,
@@ -45,6 +46,9 @@ class YouTubeDownloaderMixin:
         proxy_args = setup.proxy_args
         proxy_enabled = setup.proxy_enabled
         proxy_url_masked = setup.proxy_url_masked
+        recovered, path = recover_completed_video(self, download_temp_dir, video_dir, url, expected_video_id)
+        if recovered:
+            return path
         video_path = None
         best_lower_candidate_path: Optional[str] = None
         best_lower_candidate_height = -1
@@ -56,8 +60,10 @@ class YouTubeDownloaderMixin:
         strategies, default_network_args, fast_fragments = build_ytdlp_strategy_plan(
             self, url, quality
         )
+        strategies = prefer_saved_strategy(download_temp_dir, strategies)
         success_video = False
         last_error    = None
+        had_network_failure = False
         network_failure_count = 0
         slow_network_failure_count = 0
         attempt_summaries: List[Dict] = []
@@ -75,6 +81,7 @@ class YouTubeDownloaderMixin:
                     "WARNING", "yt_dlp_retry_budget_exhausted",
                     {"url": url, "failed_attempts": retry_budget.failed_attempts,
                      "failed_elapsed_sec": round(retry_budget.failed_elapsed_sec, 2),
+                     "network_stalled_sec": round(retry_budget.network_stalled_sec, 2),
                      "saved_candidate": bool(best_lower_candidate_path),
                      "saved_candidate_height": best_lower_candidate_height},
                 )
@@ -135,6 +142,7 @@ class YouTubeDownloaderMixin:
             if attempt > 1:
                 self.log(f"🔄 Попытка {attempt}/{len(strategies)}: {strategy['name']}", "INFO")
             attempt_started = time.monotonic()
+            sizes_before = download_workspace_sizes(download_temp_dir)
             try:
                 if attempt == 1:
                     log_first_attempt(
@@ -155,6 +163,7 @@ class YouTubeDownloaderMixin:
                     proxy_enabled=proxy_enabled, proxy_url_masked=proxy_url_masked,
                     ejs_args=ejs_args,
                 )
+                remember_strategy(download_temp_dir, strategy)
                 res_v = self.run_command(
                     cmd_v, DOWNLOAD_TIMEOUT_SEC, "yt_dlp_download", attempt_context
                 )
@@ -209,7 +218,8 @@ class YouTubeDownloaderMixin:
                                 resolved=True,
                             )
                             continue
-                    retry_budget.failed(attempt_elapsed)
+                    progressed = download_workspace_progress(
+                        sizes_before, download_workspace_sizes(download_temp_dir))
                     failure = report_failed_attempt(
                         self, url=url, attempt=attempt, strategy=strategy, command=cmd_v,
                         result=res_v, elapsed_sec=attempt_elapsed,
@@ -219,6 +229,7 @@ class YouTubeDownloaderMixin:
                         slow_network_failure_count=slow_network_failure_count,
                         attempt_summaries=attempt_summaries, strategy_count=len(strategies),
                         download_temp_dir=download_temp_dir, expected_video_id=expected_video_id,
+                        progressed=progressed,
                     )
                     last_error = failure.last_error
                     stderr_lower = failure.error_lower
@@ -226,6 +237,9 @@ class YouTubeDownloaderMixin:
                     slow_network_failure_count = failure.slow_network_failure_count
                     is_network_error = failure.is_network_error
                     failure_analysis = failure.failure_analysis
+                    retry_budget.failed(attempt_elapsed, network=is_network_error, progressed=progressed)
+                    if is_network_error:
+                        had_network_failure = True
                     capabilities.observe(
                         strategy, url, last_error,
                         confirmed_catalog_miss=confirmed_catalog_miss and not lower_format_ids,
@@ -385,7 +399,9 @@ class YouTubeDownloaderMixin:
                 break
             except subprocess.TimeoutExpired as error:
                 # run_command уже остановил процесс и записал подробности в Логи проблем.
-                retry_budget.failed(time.monotonic() - attempt_started)
+                had_network_failure = True
+                retry_budget.failed(time.monotonic() - attempt_started, network=True,
+                                    progressed=download_workspace_progress(sizes_before, download_workspace_sizes(download_temp_dir)))
                 reason = getattr(error, "reason", "command_timeout")
                 last_error = f"{reason}: {error.timeout} sec"
                 attempt_summaries.append({
@@ -441,6 +457,8 @@ class YouTubeDownloaderMixin:
                 discard_quality_candidate(self, quality_candidate_dir, best_lower_candidate_path)
 
         if not success_video and not self.cancel_flag.is_set():
+            if had_network_failure and not has_auth_error(last_error or '') and not has_critical_error(last_error or ''):
+                capabilities.note_transient_failure(url)
             record_all_strategies_failed(
                 self, url=url, quality=quality, expected_video_id=expected_video_id,
                 last_error=last_error, strategy_count=len(strategies),

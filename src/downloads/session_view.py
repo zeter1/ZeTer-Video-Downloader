@@ -147,3 +147,26 @@ class DownloadSessionView:
     def result(self):
         with self._lock:
             return self._result
+
+
+def initialize_download_progress(app, urls, already_done, *, resume_urls, retry_audio_url):
+    """Restore the video counter without resubmitting completed links."""
+    status_urls = [retry_audio_url] if retry_audio_url is not None else urls
+    restored_urls = []
+    if resume_urls is not None and retry_audio_url is None and app._batch["status"] != "audio_pending":
+        pending = set(urls)
+        restored_urls = [u for u in app._batch.get("urls", ()) if u not in pending]
+    app._resume_completed_urls = restored_urls
+    display_total = len(status_urls) + len(restored_urls)
+    app.total_files.reset(display_total)
+    app.completed_files.reset(len(restored_urls))
+    if hasattr(app, "studio_queue_parent"):
+        previous = getattr(app, "_dashboard_session", None)
+        if retry_audio_url is not None and previous is not None:
+            app._dashboard_session = previous.for_audio_retry(retry_audio_url)
+        else:
+            app._dashboard_session = DownloadSessionView(status_urls, [*already_done, *restored_urls])
+            if retry_audio_url is not None:
+                app._dashboard_session.phase("Создание MP3")
+                app._dashboard_session.update(retry_audio_url, "audio")
+    return status_urls, display_total

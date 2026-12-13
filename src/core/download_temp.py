@@ -59,6 +59,24 @@ def resume_media_title(path: Path, workspace: Path) -> str:
     return path.name
 
 
+def download_workspace_sizes(directory: Path) -> Dict[str, int]:
+    """Measure useful bytes without following symlinks or counting control files."""
+    sizes = {}
+    try:
+        for path in directory.iterdir():
+            if path.name.startswith(".") or path.suffix.casefold() in {".ytdl", ".json", ".vtt", ".srt"}:
+                continue
+            if plain_download_path(path):
+                sizes[path.name] = path.stat().st_size
+    except OSError:
+        pass
+    return sizes
+
+
+def download_workspace_progress(before: Dict[str, int], after: Dict[str, int]) -> bool:
+    return any(size > before.get(name, 0) for name, size in after.items())
+
+
 class DownloadTempMixin:
     def _recent_output_tail(self, lines: List[str], max_lines: int = YT_DLP_RUNTIME_TAIL_LINES) -> str:
         return "\n".join(lines[-max_lines:])
@@ -128,6 +146,9 @@ class DownloadTempMixin:
                     continue
                 item.unlink()
                 deleted.append(item.name)
+            checkpoint = directory / ".zvd-strategy"
+            if owned_resume_directory(directory) and plain_download_path(checkpoint):
+                checkpoint.unlink()
             if owned_resume_directory(directory) and set(directory.iterdir()) == {directory / RESUME_MARKER}:
                 (directory / RESUME_MARKER).unlink()
                 directory.rmdir()

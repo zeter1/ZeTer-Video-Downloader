@@ -11,6 +11,7 @@ from pathlib import Path
 from src.core.constants import VIDEO_MAX_HEIGHT, YT_DLP_EXTRACTOR_RETRIES, YT_DLP_FRAGMENT_RETRIES, YT_DLP_NETWORK_RETRY_PAUSE_SEC, YT_DLP_RETRIES, YT_DLP_SOCKET_TIMEOUT
 from src.core.download_temp import RESUME_RESULT_PREFIX, resume_workspace_key
 from src.core.session_settings import session_setting
+from src.downloads.youtube_resume import saved_title, preferred_saved_format_selector
 
 
 YOUTUBE_PREFERRED_AUDIO_LANGUAGE = "ru"
@@ -183,6 +184,13 @@ def build_ytdlp_download_command(
         YOUTUBE_PREFERRED_AUDIO_LANGUAGE if is_youtube else "",
     ))
 
+    if (is_youtube and not strategy.get("progressive_format") and not strategy.get("fallback_format")
+            and strategy.get("format_profile") != "any" and "--downloader" not in strategy_args):
+        saved_selector = preferred_saved_format_selector(download_temp_dir, YOUTUBE_PREFERRED_AUDIO_LANGUAGE)
+        if saved_selector:
+            index = cmd.index("-f") + 1
+            cmd[index] = saved_selector + "/" + cmd[index]
+
     if session_setting(app, "download_subtitles"):
         cmd.extend(["--write-sub", "--write-auto-sub", "--sub-lang", "ru,en"])
 
@@ -192,6 +200,9 @@ def build_ytdlp_download_command(
     key = resume_workspace_key(download_temp_dir)
     if key:
         transport = "external" if "--downloader" in strategy_args else "native"
+        original_title = saved_title(download_temp_dir)
+        if original_title:
+            name_template = original_title.replace("%", "%%") + ".%(ext)s"
         name_template = f"ZVD-{key[:8]} [{transport}-%(protocol)s-%(format_id)s] {name_template}"
     # The existing directory is literal even when its name contains a percent sign.
     output_template = Path(str(download_temp_dir).replace("%", "%%")) / name_template

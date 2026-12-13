@@ -16,6 +16,8 @@ from src.core.constants import YT_DLP_HEARTBEAT_INTERVAL_SEC, YT_DLP_INACTIVITY_
 from src.core.errors import CommandCancelledError, CommandTimeoutError, ProblematicDownloadSkipped
 from src.core.windows_child_job import close_owned_process_job, launch_owned_process
 from src.core.ffmpeg_progress import AudioProgress
+from src.downloads.youtube_retry import is_terminal_failure_line
+from src.downloads.youtube_resume import resume_plan_changed
 
 
 _YTDLP_DIAGNOSTIC_LANDMARKS = (
@@ -38,7 +40,7 @@ _YTDLP_DIAGNOSTIC_LANDMARKS = (
 
 def _is_ytdlp_diagnostic_landmark(line: str) -> bool:
     lower = str(line or "").casefold()
-    return any(marker in lower for marker in _YTDLP_DIAGNOSTIC_LANDMARKS)
+    return is_terminal_failure_line(line) or any(marker in lower for marker in _YTDLP_DIAGNOSTIC_LANDMARKS)
 
 
 class SubprocessRunnerMixin:
@@ -88,6 +90,12 @@ class SubprocessRunnerMixin:
                 last_output_time = time.time()
                 if ledger is not None:
                     ledger.download_line(context.get("url"), clean)
+                if clean.startswith("[download] Resuming download at byte "):
+                    self.log(clean, "INFO")
+                elif clean.startswith("[download]") and "unable to resume" in clean.casefold():
+                    self.log(clean, "WARNING")
+                if resume_plan_changed(clean, context.get("target_files_before_attempt"), external="--downloader" in command):
+                    self.log("Выбран другой формат или способ передачи: совместимые части будут использованы, остальные сохранены.", "WARNING")
                 progress_info = self.parse_ytdlp_progress_line(clean)
                 if progress_info:
                     progress_state["seen"] = True

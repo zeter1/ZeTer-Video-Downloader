@@ -32,15 +32,24 @@ YOUTUBE_RETRY_MARKERS = (
 )
 
 
+def is_terminal_failure_line(line: str) -> bool:
+    """Actual yt-dlp error, including its split ERROR:/[download] form."""
+    line = re.sub(r"\x1b\[[0-9;]*m", "", str(line or "")).strip()
+    return bool(re.match(
+        r"^(?:\[[^]]+\]\s*)?error\s*:\s*\S|^\[download\]\s+got error:",
+        line, re.IGNORECASE))
+
+
 def failure_message_evidence(text: str) -> str:
-    """Keep error messages separate from titles, paths, plans and debug output."""
-    lines = str(text or "").casefold().splitlines()
-    errors = [line for line in lines if re.match(r"^\s*(?:\[[^]]+\]\s*)?error\s*:", line)]
+    """Keep terminal errors, not debug arguments, titles, or Python traceback."""
+    lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+             for line in str(text or "").splitlines()]
+    errors = [line for line in lines if is_terminal_failure_line(line)]
     if errors:
-        return "\n".join(errors)
-    # Pure helper callers may supply an error message without its ERROR prefix.
-    return "\n".join(line for line in lines if not re.match(
-        r"^\s*\[(?:download|download_plan|debug|info|merger|cookies)\]", line))
+        return errors[-1].casefold()
+    return "\n".join(line.casefold() for line in lines if line and not re.match(
+        r"^\[|^warning:|^error:\s*$|^traceback|^file [\"']|^return |^raise |^self\.|^error=|^\^|^~",
+        line, re.IGNORECASE))
 
 
 def has_auth_error(error_lower: str) -> bool:

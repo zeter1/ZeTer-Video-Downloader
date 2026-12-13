@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Dict, Iterable, List, Optional
 import re
 
-from src.downloads.youtube_retry import cookie_read_failed, has_auth_error, has_critical_error
+from src.downloads.youtube_retry import cookie_read_failed, failure_message_evidence, has_auth_error, has_critical_error, is_terminal_failure_line
 
 
 _POSTPROCESS_MARKERS = (
@@ -84,7 +84,7 @@ def diagnostic_landmarks_from_output(text: str, limit: int = 32) -> List[str]:
         lower = raw.casefold()
         if "[info] " in lower and "downloading " not in lower and "format" not in lower:
             continue
-        if any(marker in lower for marker in _DIAGNOSTIC_LINE_MARKERS):
+        if is_terminal_failure_line(raw) or any(marker in lower for marker in _DIAGNOSTIC_LINE_MARKERS):
             selected.append(raw)
     return _unique_tail(selected, limit)
 
@@ -121,6 +121,7 @@ def analyze_yt_dlp_failure(
     )
     combined = "\n".join([str(text or ""), *landmarks])
     lower = combined.casefold()
+    evidence = failure_message_evidence(combined)
 
     timestamp_failure = has_ffmpeg_timestamp_failure(combined)
     mux_failure = any(marker in lower for marker in _MUX_MARKERS)
@@ -195,12 +196,17 @@ def analyze_yt_dlp_failure(
         likely_root_cause = "Не удалось разрешить адрес сервера для выбранного сетевого профиля."
         recommended_action = "При принудительном IPv6 пропустить его до новой очереди; сохранить IPv4/default."
         diagnostic_quality = "high"
-    elif "requested format is not available" in lower or "format is not available" in lower:
+    elif "requested format is not available" in evidence or "format is not available" in evidence:
         kind = "yt_dlp_format_unavailable"
         stage = "format_selection"
         likely_root_cause = "Текущий client/format profile не предоставляет запрошенный формат."
         recommended_action = "Пробовать следующий YouTube client/format profile без снижения лимита 1080p."
-    elif any(marker in lower for marker in ("timed out", "connection reset", "http error 403", "forbidden")):
+    elif (any(marker in evidence for marker in (
+            "timed out", "connection reset", "connectionreseterror", "connection aborted",
+            "http error 403", "forbidden", "http error 429", "http error 500",
+            "http error 502", "http error 503", "http error 504",
+            "incomplete read", "ssl:", "unexpected_eof", "winerror 10054"))
+            or re.search(r"\d+ bytes read, \d+ more expected", evidence)):
         kind = "network_or_access_failure"
         stage = "download_or_access"
         likely_root_cause = "Сбой сетевого доступа/CDN или блокировка текущего клиента."
@@ -208,6 +214,7 @@ def analyze_yt_dlp_failure(
 
     return {
         "kind": kind,
+        "terminal_error": evidence[-2000:],
         "stage": stage,
         "returncode": returncode,
         "diagnostic_quality": diagnostic_quality,

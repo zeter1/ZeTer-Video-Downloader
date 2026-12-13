@@ -3,6 +3,9 @@
 import re
 import threading
 
+from src.core.concurrency import ThreadSafeList
+from src.core.errors import CommandCancelledError
+
 from src.core.constants import YT_DLP_MAX_FAILED_ATTEMPTS, YT_DLP_FAILED_ATTEMPT_BUDGET_SEC
 
 
@@ -32,6 +35,15 @@ class QueueCapabilities:
         self.lock = threading.Lock()
         self.excluded = {}
         self.ios_failed_videos = {}
+        self.transient_failures = set()
+
+    def note_transient_failure(self, url):
+        with self.lock:
+            self.transient_failures.add(url)
+
+    def deferred_urls(self, failed_urls):
+        with self.lock:
+            return list(dict.fromkeys(url for url in failed_urls if url in self.transient_failures))
 
     def skip_reason(self, strategy):
         with self.lock:
@@ -75,11 +87,46 @@ class RetryBudget:
     def __init__(self):
         self.failed_attempts = 0
         self.failed_elapsed_sec = 0.0
+        self.network_stalled_sec = 0.0
 
-    def failed(self, elapsed):
+    def failed(self, elapsed, *, network=False, progressed=False):
         self.failed_attempts += 1
-        self.failed_elapsed_sec += max(0.0, elapsed)
+        elapsed = max(0.0, elapsed)
+        if network:
+            self.network_stalled_sec = 0.0 if progressed else self.network_stalled_sec + elapsed
+        else:
+            self.failed_elapsed_sec += elapsed
 
     def exhausted(self):
         return (self.failed_attempts >= YT_DLP_MAX_FAILED_ATTEMPTS or
-                self.failed_elapsed_sec >= YT_DLP_FAILED_ATTEMPT_BUDGET_SEC)
+                self.failed_elapsed_sec >= YT_DLP_FAILED_ATTEMPT_BUDGET_SEC or
+                self.network_stalled_sec >= 2 * YT_DLP_FAILED_ATTEMPT_BUDGET_SEC)
+
+
+def retry_deferred_downloads(app, urls, downloaded_videos, failed_urls, problematic_downloads):
+    """Retry only transient failures, once, after all primary workers stop."""
+    deferred = queue_capabilities(app).deferred_urls(failed_urls.copy())
+    for url in deferred:
+        if app.cancel_flag.is_set():
+            break
+        app.log(f"Повтор после основной очереди: {url}", "INFO")
+        retry_failed, retry_problematic = ThreadSafeList(), ThreadSafeList()
+        retry_downloaded = ThreadSafeList()
+        try:
+            app.download_single_video_task(url, urls.index(url), retry_downloaded,
+                                           retry_failed, retry_problematic, count_progress=False)
+        except CommandCancelledError:
+            app.cancel_flag.set()
+            break
+        except Exception as error:
+            app.record_problem("Deferred download worker failed", "ERROR",
+                               "download_worker_failed", {"url": url}, error)
+            continue
+        paths, problems = retry_downloaded.copy(), retry_problematic.copy()
+        for path in paths:
+            downloaded_videos.append(path)
+        for item in problems:
+            problematic_downloads.append(item)
+        if paths or problems:
+            while url in failed_urls.copy():
+                failed_urls.remove(url)
