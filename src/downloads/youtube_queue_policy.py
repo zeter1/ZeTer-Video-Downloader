@@ -36,6 +36,30 @@ class QueueCapabilities:
         self.excluded = {}
         self.ios_failed_videos = {}
         self.transient_failures = set()
+        self.stalls = self.clean_finishes = 0
+        self.constrained = False
+
+    def network_stalled(self):
+        with self.lock:
+            self.clean_finishes = 0
+            self.stalls += 1
+            if self.stalls >= 2:
+                self.constrained = True
+
+    def transfer_completed(self):
+        with self.lock:
+            self.stalls = 0
+            self.clean_finishes += 1
+            if self.clean_finishes >= 2:
+                self.constrained = False
+
+    def slots(self, maximum):
+        with self.lock:
+            return 1 if self.constrained else max(1, min(2, maximum))
+
+    def deferred(self, url):
+        with self.lock:
+            return url in self.transient_failures
 
     def note_transient_failure(self, url):
         with self.lock:
@@ -82,9 +106,36 @@ def queue_capabilities(app):
         return state
 
 
+def deferred_strategy_order(strategies):
+    """Retry a different transport first. A compatible productive .part still wins."""
+    priority = ("Default Client without HTTP chunks", "Default Client small chunks no force IPv4",
+                "Any Format Default small chunks", "Android Client small chunks")
+    return sorted(strategies, key=lambda item: priority.index(item["name"])
+                  if item["name"] in priority else len(priority))
+
+
+def transfer_growth(before, after, elapsed):
+    """Credit persistent growth only. Renaming a .part is not a new transfer."""
+    def totals(files):
+        sizes = {}
+        for name, size in files.items():
+            name = name.removesuffix(".part")
+            sizes[name] = max(sizes.get(name, 0), size)
+        return sizes
+
+    old = totals(before)
+    gained = sum(max(0, size - old.get(name, 0)) for name, size in totals(after).items())
+    # Tiny increments on failures used to reset all counters indefinitely.
+    # This never stops a running download or discards resumable bytes.
+    threshold = max(64 * 1024, min(256 * 1024, int(elapsed * 4096)))
+    return gained, gained >= threshold
+
+
 class RetryBudget:
     """Only failed work counts: a large, progressing successful file is safe."""
-    def __init__(self):
+    def __init__(self, *, deferred=False):
+        self.deferred = deferred
+        self.stalled_attempts = 0
         self.failed_attempts = 0
         self.failed_elapsed_sec = 0.0
         self.network_stalled_sec = 0.0
@@ -93,17 +144,19 @@ class RetryBudget:
         self.failed_attempts += 1
         elapsed = max(0.0, elapsed)
         if network:
+            self.stalled_attempts = 0 if progressed else self.stalled_attempts + 1
             self.network_stalled_sec = 0.0 if progressed else self.network_stalled_sec + elapsed
         else:
             self.failed_elapsed_sec += elapsed
 
     def exhausted(self):
-        return (self.failed_attempts >= YT_DLP_MAX_FAILED_ATTEMPTS or
+        return (self.stalled_attempts >= (4 if self.deferred else 6) or
+                self.failed_attempts >= (7 if self.deferred else YT_DLP_MAX_FAILED_ATTEMPTS) or
                 self.failed_elapsed_sec >= YT_DLP_FAILED_ATTEMPT_BUDGET_SEC or
                 self.network_stalled_sec >= 2 * YT_DLP_FAILED_ATTEMPT_BUDGET_SEC)
 
 
-def retry_deferred_downloads(app, urls, downloaded_videos, failed_urls, problematic_downloads):
+def retry_deferred_downloads(app, urls, downloaded_videos, failed_urls, problematic_downloads, *, on_ready=None):
     """Retry only transient failures, once, after all primary workers stop."""
     deferred = queue_capabilities(app).deferred_urls(failed_urls.copy())
     for url in deferred:
@@ -125,6 +178,8 @@ def retry_deferred_downloads(app, urls, downloaded_videos, failed_urls, problema
         paths, problems = retry_downloaded.copy(), retry_problematic.copy()
         for path in paths:
             downloaded_videos.append(path)
+            if on_ready is not None:
+                on_ready(url, path)
         for item in problems:
             problematic_downloads.append(item)
         if paths or problems:

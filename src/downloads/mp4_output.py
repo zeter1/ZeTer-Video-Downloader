@@ -85,7 +85,7 @@ def ensure_mp4_video(app, source_path: str, *, expected_video_id: Optional[str] 
                     and temp_target.is_file() and app.validate_normalized_mp4(source, temp_target)):
                 app.record_problem(
                     "Проверен подготовленный файл MP4", "INFO", f"mp4_output_{operation}_succeeded",
-                    {**common_context, "mode": mode}, resolved=True,
+                    {**common_context, "mode": mode},
                 )
                 ready = True
                 return str(temp_target)

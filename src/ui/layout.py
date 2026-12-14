@@ -8,6 +8,7 @@ from src.core.constants import (
     APP_VERSION, AUDIO_QUALITIES, LOG_TAB_ALL, LOG_TAB_DOWNLOAD_FAILED, LOG_TAB_ERRORS,
     MAX_CONCURRENT_DL, MAX_SPLIT_HOURS,
 )
+from src.core.session_settings import OUTPUT_MODES, output_mode
 from src.ui.about import build_about_page
 from src.ui.studio_widgets import (
     FOREST, INK, LIME, LINE, PAPER, WHITE,
@@ -103,7 +104,8 @@ class UILayoutMixin:
         pulse = tk.Canvas(heading, width=18, height=18, bg=FOREST, highlightthickness=0)
         pulse.pack(side="left", padx=(0, 6))
         pulse.create_line(1, 10, 5, 10, 7, 4, 10, 14, 13, 8, 15, 10, 17, 10, fill=LIME, width=1.5)
-        ttk.Label(heading, text="Общий прогресс по этапам (оценка)", style="HeroTitle.TLabel").pack(side="left")
+        self.progress_heading = ttk.Label(heading, text="Общий прогресс по этапам (оценка)", style="HeroTitle.TLabel")
+        self.progress_heading.pack(side="left")
         actions = ttk.Frame(hero, style="Hero.TFrame")
         actions.grid(row=0, column=1, sticky="e", padx=(8, 0))
         self.cancel_btn = ttk.Button(actions, text="Отменить", style="Hero.TButton", command=self.cancel_download,
@@ -259,6 +261,14 @@ class UILayoutMixin:
             return group
 
         downloads = section("Загрузка")
+        mode_row = ttk.Frame(downloads)
+        mode_row.pack(fill="x", pady=(0, 4))
+        ttk.Label(mode_row, text="Сохранить").pack(side="left")
+        self.output_choice = tk.StringVar(value=OUTPUT_MODES[output_mode(self)])
+        mode_box = ttk.Combobox(mode_row, textvariable=self.output_choice, state="readonly",
+                                values=tuple(OUTPUT_MODES.values()), width=17)
+        mode_box.pack(side="right")
+        mode_box.bind("<<ComboboxSelected>>", self._studio_save_output_mode)
         self.skip_downloaded = tk.BooleanVar(value=self.settings.get("skip_downloaded", True))
         ttk.Checkbutton(downloads, text="Пропускать скачанные видео", variable=self.skip_downloaded,
                         style="SettingsSwitch.TCheckbutton", command=self._studio_save_skip_downloaded).pack(fill="x")
@@ -315,6 +325,14 @@ class UILayoutMixin:
         self.settings["completion_sound"]=self.completion_sound.get()
         self.save_settings()
 
+    def _studio_save_output_mode(self, _event):
+        self.save_current_settings()
+        for video in getattr(self, "video_list", ()) or ():
+            video["is_downloaded"] = self.is_url_downloaded(video["url"])
+        if getattr(self, "video_list", None):
+            self.display_video_list()
+        self.refresh_download_dashboard()
+
     def _studio_save_skip_downloaded(self):
         self.settings["skip_downloaded"] = self.skip_downloaded.get()
         self.save_settings()
@@ -350,6 +368,8 @@ class UILayoutMixin:
             return
         self._dashboard_session = None
         self.main_progress["value"] = 0
+        if hasattr(self, "progress_heading"):
+            self.progress_heading.configure(text="Общий прогресс по этапам (оценка)")
         self.progress_percent.configure(text="0%")
         self.refresh_download_dashboard()
 

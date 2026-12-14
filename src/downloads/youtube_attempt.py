@@ -12,7 +12,7 @@ import time
 from src.core.constants import (
     PROBLEM_LOG_INFO_FILE_SNAPSHOT_LIMIT, VIDEO_TARGET_HEIGHT, YT_DLP_HTTP_CHUNK_SIZE,
 )
-from src.core.session_settings import session_setting
+from src.core.session_settings import output_mode, session_setting
 
 
 @dataclass(frozen=True)
@@ -29,14 +29,16 @@ class DownloadSetup:
 
 
 def prepare_download_setup(app, url: str) -> DownloadSetup:
-    video_dir = (Path(session_setting(app, "save_path")) / "Видео").absolute()
+    audio = output_mode(app) == "audio"
+    video_dir = (Path(session_setting(app, "save_path")) / ("Аудио" if audio else "Видео")).absolute()
     video_dir.mkdir(parents=True, exist_ok=True)
-    quality = f"{VIDEO_TARGET_HEIGHT}p"
+    quality = "audio" if audio else f"{VIDEO_TARGET_HEIGHT}p"
     expected_video_id = app.extract_video_id(url)
     download_temp_dir = app.open_video_download_workspace(video_dir, url, expected_video_id)
     video_files_before = app.snapshot_video_files(download_temp_dir)
     quality_root = video_dir / "_quality_candidates"
-    app.ensure_download_work_root(quality_root)
+    if not audio:
+        app.ensure_download_work_root(quality_root)
     quality_candidate_dir = quality_root / f"candidate-{time.time_ns()}"
     proxy_url = app.get_proxy_url()
     proxy_args = app.build_proxy_args()
@@ -64,6 +66,9 @@ def log_first_attempt(
     proxy_enabled: bool,
     proxy_url_masked: str,
 ) -> None:
+    if quality == "audio":
+        app.log("🎵 Загрузка звуковой дорожки для MP3", "INFO")
+        return
     app.log(f"⬇️ Загрузка видео ({quality})...", "INFO")
     if quality != "Лучшее":
         app.log(

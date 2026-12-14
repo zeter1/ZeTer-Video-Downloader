@@ -11,7 +11,7 @@ STAGES = {"download": "Скачивание и проверка видео", "co
           "merge": "Объединение аудио", "split": "Разбивка на части", "publish": "Проверка и сохранение результата"}
 ROW_EVENTS = {"waiting":"Ожидание", "starting":"Подготовка загрузки", "downloading":"Скачивание",
               "checking":"Проверка видео", "video":"MP4 готов", "audio":"Подготовка MP3",
-              "done":"MP4 и MP3 готовы", "skipped":"Пропущено: уже скачано", "failed":"Ошибка загрузки",
+              "audio_source":"Звук скачан", "mp3":"MP3 готов", "done":"MP4 и MP3 готовы", "skipped":"Пропущено: уже скачано", "failed":"Ошибка загрузки",
               "audio_error":"Ошибка MP3", "audio_missing":"Нет аудиодорожки", "problematic":"Проблемная загрузка",
               "cancelled":"Остановлено", "unfinished":"Не завершено"}
 
@@ -23,6 +23,7 @@ def file_size(path):
 
 class ProcessingLedger:
     def __init__(self):
+        self.mode="both"
         self.lock=RLock()
         self.stages={}
         self.files={}
@@ -39,11 +40,12 @@ class ProcessingLedger:
         self.merge_inputs=None
         self.batch_events=deque(maxlen=80)
 
-    def configure(self, downloads, merge, split, *, retry=False, directory=None):
+    def configure(self, downloads, merge, split, *, retry=False, directory=None, mode="both"):
         with self.lock:
             self.directory=Path(directory) if directory else None
-            keys=(["download"] if not retry and downloads else [])+["convert"]
-            if merge and not retry:
+            self.mode = mode
+            keys=(["download"] if not retry and downloads else [])+([] if mode=="video" else ["convert"])
+            if merge and not retry and mode!="video":
                 keys += ["merge"] + (["split"] if split else []) + ["publish"]
             self.stages={key:{"state":"waiting","total":downloads if key=="download" else 0,
                               "done":0,"errors":0,"start":None,"end":None,"peak":0.0,"completed_at":None} for key in keys}
@@ -113,11 +115,15 @@ class ProcessingLedger:
             if not stage or stage["state"]!="active":
                 return
             item=self.files.setdefault(url,{"events":deque(maxlen=80),"attempts":0})
-            if item.get("download_counted") or status not in {"video","skipped","failed","problematic"}:
+            if item.get("download_counted") and item.get("download_failed") and status in {"video","audio_source"}:
+                item["download_failed"]=False
+                stage["errors"]=max(0,stage["errors"]-1)
+            if item.get("download_counted") or status not in {"video","audio_source","skipped","failed","problematic"}:
                 return
             item["download_counted"]=True
             stage["done"]=min(stage["total"],stage["done"]+1)
-            stage["errors"]+=status in {"failed","problematic"}
+            item["download_failed"]=status in {"failed","problematic"}
+            stage["errors"]+=item["download_failed"]
             stage["completed_at"]=monotonic()
             if stage["total"]:
                 stage["peak"]=max(stage["peak"],stage["done"]/stage["total"])
@@ -307,7 +313,8 @@ class ProcessingLedger:
                     fraction=max(fraction,min(0.99,(done+min(0.99,max(0,details["seconds"]/details["duration"])))/max(1,total)))
                 progress+=min(1,fraction)
                 elapsed=(stage["end"] or now)-stage["start"] if stage["start"] is not None else None
-                rows.append((key,STAGES[key],state,done,total,stage["errors"],elapsed))
+                label = "Скачивание звука" if key == "download" and self.mode == "audio" else STAGES[key]
+                rows.append((key,label,state,done,total,stage["errors"],elapsed))
             percent=100 if self.outcome=="completed" and all(s["state"] in {"done","skipped"} for s in self.stages.values()) else min(99,int(100*progress/len(rows)))
             files={path:size for item in self.files.values() for kind in ("MP4","MP3")
                    for path,size in ([item[kind]] if kind in item else [])}

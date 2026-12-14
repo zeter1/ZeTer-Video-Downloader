@@ -11,9 +11,23 @@ import uuid
 from src.core.constants import MAX_URLS_PER_SESSION
 from src.core.download_temp import plain_download_path
 from src.core.errors import CommandCancelledError
+from src.core.session_settings import OUTPUT_MODES, output_mode
 
 STARTED_QUEUES_FOLDER = "Очереди запуска"
 _RESUMABLE_BATCH_STATUSES = ("active", "paused", "audio_pending")
+
+
+def can_resume_batch(batch):
+    """Offer explicit retry of an incomplete queue. Only active queues auto-start."""
+    if not batch or batch.get("resume_disabled"):
+        return False
+    if batch.get("status") in _RESUMABLE_BATCH_STATUSES:
+        return True
+    if batch.get("status") != "failed":
+        return False
+    if batch.get("output_mode") == "audio":
+        return bool(set(batch["urls"]) - batch.get("audio_only_files", {}).keys())
+    return bool(set(batch["urls"]) - batch.get("video_files", {}).keys() - set(batch["downloaded"]))
 
 
 def read_batch(path):
@@ -88,13 +102,15 @@ def validate_batch(data):
         or not urls.issubset(data["entered"])
         or not set(data["downloaded"]).issubset(urls)
         or data.get("status") not in (*_RESUMABLE_BATCH_STATUSES, "completed", "failed")
+        or not isinstance(data.get("output_mode", "both"), str)
+        or data.get("output_mode", "both") not in OUTPUT_MODES
         or type(data.get("resume_disabled", False)) is not bool
         or type(data.get("respect_batch_urls", False)) is not bool
         or not isinstance(directory, str)
         or not Path(directory).is_absolute()
     ):
         raise ValueError("Invalid download queue state")
-    for key, extension in (("video_files", ".mp4"), ("audio_files", ".mp3")):
+    for key, extension in (("video_files", ".mp4"), ("audio_files", ".mp3"), ("audio_only_files", ".mp3")):
         files = data.get(key, {})
         if not isinstance(files, dict):
             raise ValueError("Invalid media receipts")
@@ -102,6 +118,8 @@ def validate_batch(data):
             raise ValueError("Invalid media receipt")
     if not set(data.get("video_files", {})).issubset(urls):
         raise ValueError("Unknown video receipt")
+    if not set(data.get("audio_only_files", {})).issubset(urls):
+        raise ValueError("Unknown audio receipt")
     if "merge_receipt" in data:
         merge = data["merge_receipt"]
         if (not isinstance(merge, dict) or not isinstance(merge.get("inputs"), list)
@@ -212,7 +230,7 @@ class QueueStateMixin:
         except (OSError, ValueError):
             return False
         previous = None
-        if latest is not None and latest[1]["status"] in _RESUMABLE_BATCH_STATUSES:
+        if latest is not None and can_resume_batch(latest[1]):
             self._batch_path, self._batch = latest
             previous = self._batch
             if not self._change_active_batch(
@@ -246,6 +264,7 @@ class QueueStateMixin:
             "video_files": {},
             "audio_files": {},
             "audio_options": audio_options or {},
+            "output_mode": output_mode(self),
             "respect_batch_urls": True,
             "status": "active",
         }
@@ -316,6 +335,16 @@ class QueueStateMixin:
             url: path for url in batch["urls"]
             if url in files and (path := restore_media_receipt(directory, files[url]))
         }
+
+    def batch_audio_outputs_for_url(self, batch, url):
+        receipt = batch.get("audio_only_files", {}).get(url)
+        return restore_media_receipt(Path(batch["directory"]) / "Аудио", receipt) if receipt else None
+
+    def batch_audio_outputs(self, batch):
+        directory = Path(batch["directory"]) / "Аудио"
+        files = batch.get("audio_only_files", {})
+        return {url: path for url in batch["urls"]
+                if url in files and (path := restore_media_receipt(directory, files[url]))}
 
     def existing_batch_audio(self, video, audio_dir):
         batch = getattr(self, "_batch", None)
@@ -426,8 +455,8 @@ class QueueStateMixin:
         if button is None:
             return
         batch = self._batch
-        if (not self.is_downloading and batch and not batch.get("resume_disabled")
-                and batch["status"] in _RESUMABLE_BATCH_STATUSES):
+        if not self.is_downloading and can_resume_batch(batch):
+            button.configure(text="Докачать пропущенные" if batch["status"] == "failed" else "Продолжить очередь")
             button.grid()
         else:
             button.grid_remove()
@@ -441,7 +470,7 @@ class QueueStateMixin:
         path, batch = latest
         self._batch_path, self._batch = path, batch
         self._update_resume_button()
-        if batch.get("resume_disabled") or batch["status"] not in _RESUMABLE_BATCH_STATUSES:
+        if not can_resume_batch(batch):
             return
         if automatic and batch["status"] != "active":
             return
@@ -451,7 +480,8 @@ class QueueStateMixin:
         except OSError:
             directory_available = False
         urls = self._unfinished_batch_urls(batch) if directory_available and not audio_only else []
-        if directory_available and not urls and not self.batch_existing_videos(batch):
+        if (directory_available and not urls and not self.batch_existing_videos(batch)
+                and batch.get("output_mode") != "audio"):
             status = "failed" if audio_only else "completed"
             if audio_only:
                 self.log("⚠️ Сохранённые MP4 для продолжения не найдены или изменились.", "WARNING")
@@ -489,10 +519,13 @@ class QueueStateMixin:
         return None
 
     def _unfinished_batch_urls(self, batch):
+        if batch.get("output_mode") == "audio":
+            ready = self.batch_audio_outputs(batch)
+            return [url for url in batch["urls"] if url not in ready]
         existing = self.batch_existing_videos(batch).keys()
         missing = batch.get("video_files", {}).keys() - existing
         completed = (set(batch["downloaded"]) - missing) | existing
-        respect_batch_urls = batch.get("respect_batch_urls") or batch["status"] == "paused"
+        respect_batch_urls = batch.get("respect_batch_urls") or batch["status"] in ("paused", "failed")
         return [
             url for url in batch["urls"]
             if url not in completed and (

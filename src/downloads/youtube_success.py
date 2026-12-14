@@ -56,9 +56,9 @@ def discard_quality_candidate(app, directory: Path, candidate_path: Optional[str
                            "discard_quality_candidate", {}, error)
 
 
-def find_completed_attempt_output(app, result, url, workspace, video_files_before, expected_video_id):
+def find_completed_attempt_output(app, result, url, workspace, video_files_before, expected_video_id, *, audio=False):
     if not owned_resume_directory(workspace):
-        if resume_workspace_key(workspace):
+        if audio or resume_workspace_key(workspace):
             return None
         return app.parse_yt_dlp_output(result.stdout, url, workspace, video_files_before, expected_video_id)
 
@@ -76,6 +76,13 @@ def find_completed_attempt_output(app, result, url, workspace, video_files_befor
         return None
     path = workspace / reported.name
     try:
+        if audio:
+            if (resume_media_title(path, workspace) != path.name and plain_download_path(path)
+                    and path.suffix.casefold() in {".webm", ".m4a", ".aac", ".opus", ".ogg", ".mp3",
+                                                 ".mp4", ".mkv", ".wav", ".flac", ".m4b"}
+                    and path.stat().st_size > 0):
+                return str(path)
+            return None
         if (resume_media_title(path, workspace) != path.name
                 and app.is_supported_video_file(path) and plain_download_path(path)
                 and path.stat().st_size >= MIN_VIDEO_FILE_SIZE_BYTES):
@@ -150,7 +157,6 @@ def handle_successful_attempt(
                     "width": width,
                     "height": height,
                 },
-                resolved=True,
             )
 
     resolution_text = (
@@ -203,7 +209,6 @@ def handle_successful_attempt(
                 "max_height": VIDEO_MAX_HEIGHT,
             },
             command=command, stdout=result.stdout, stderr=result.stderr,
-            resolved=True,
         )
         # Unknown height must not be treated as a low-quality candidate either.
         height = VIDEO_TARGET_HEIGHT
@@ -268,12 +273,12 @@ def handle_successful_attempt(
         reason="download_success_temp_dir",
     )
     discard_quality_candidate(app, quality_candidate_dir, best_candidate_path)
-    if attempt > 1:
+    if attempt_summaries:
         app.log(f"✅ Успешно через: {strategy['name']}", "SUCCESS")
         app.record_problem(
             "Видео успешно скачано резервной стратегией",
             "INFO",
-            "yt_dlp_recovered_after_fallback",
+            "yt_dlp_fallback_selected",
             {
                 "url": url,
                 "expected_video_id": expected_video_id,
@@ -285,6 +290,5 @@ def handle_successful_attempt(
                 "width": width,
                 "height": height,
             },
-            resolved=True,
         )
     return SuccessDecision("success", video_path=video_path)

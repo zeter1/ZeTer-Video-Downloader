@@ -66,10 +66,7 @@ def build_ytdlp_strategy_plan(app, url: str, quality: str):
         ]
 
     strategies = [
-        # Сначала пробуем 1080p/лучшее до 1080p, но только одной осторожной DASH-попыткой.
-        # В свежих логах две параллельные DASH-загрузки стабильно ловили Read timed out
-        # с rr*.googlevideo.com. Поэтому после первой сетевой ошибки быстро уходим
-        # на цельный MP4-поток и другие клиенты YouTube, а не тратим минуты на тот же CDN.
+        # Direct 1080p-capable profiles precede combined-stream fallbacks.
         {'name': 'EJS GitHub stable auto quality', 'fallback_format': False,
          'diagnostic_verbose': True,
          'args': [], 'network_args': default_network_args, 'ejs_mode': 'github'},
@@ -159,12 +156,15 @@ def build_ytdlp_strategy_plan(app, url: str, quality: str):
     if quality != "360p":
         high_quality_strategies = [s for s in strategies if not s.get('progressive_format')]
         progressive_strategies = [s for s in strategies if s.get('progressive_format')]
-        # Try a distinct direct transport before repeating tiny chunks.
-        early = ("Default Client without HTTP chunks", "Default Client small chunks no force IPv4")
+        # Keep the four proven transports. Check a different catalog/protocol
+        # before another tiny-chunk variation of the same direct HTTP request.
+        early = ("Default Client without HTTP chunks", "Default Client small chunks no force IPv4",
+                 "Any Format Default small chunks", "Android Client small chunks")
         head = high_quality_strategies[:2]
         rest = high_quality_strategies[2:]
         high_quality_strategies = head + [s for name in early for s in rest if s["name"] == name] + [
             s for s in rest if s["name"] not in early]
+        progressive_strategies.sort(key=lambda s: s["name"] != "Early progressive MP4 no force IPv4")
         strategies = high_quality_strategies + progressive_strategies
 
     if quality == "360p":

@@ -9,9 +9,31 @@ import traceback
 
 from src.core.constants import AUDIO_DURATION_TOLERANCE_SEC, MAX_SPLIT_HOURS, MERGE_TIMEOUT_SEC
 from src.core.errors import CommandCancelledError
+from src.audio.split import DirectSplitFailed
 from src.core.session_settings import session_setting
 import tempfile
 import math
+
+
+def _concat_samples(app, paths):
+    """Only join homogeneous 48 kHz stereo MP3s. Count decoded samples without encoder padding."""
+    total = 0
+    for name in paths:
+        if app.cancel_flag.is_set():
+            raise CommandCancelledError("Объединение отменено")
+        path = Path(name)
+        streams = app.probe_normalization_media(path).get("streams", [])
+        if len(streams) != 1:
+            return None
+        stream = streams[0]
+        if (stream.get("codec_name") != "mp3" or str(stream.get("sample_rate")) != "48000"
+                or stream.get("channels") != 2):
+            return None
+        duration = app.get_decoded_audio_duration(path)
+        if not duration or not math.isfinite(duration) or duration <= 0:
+            raise RuntimeError("Входной MP3 не прошёл полную проверку")
+        total += round(48000 * duration)
+    return total
 
 
 class AudioMergeMixin:
@@ -74,6 +96,27 @@ class AudioMergeMixin:
             except tk.TclError:
                 requested_split_hours = MAX_SPLIT_HOURS
 
+            if requested_split_hours > 0 and total_duration >= 3600 * requested_split_hours + 0.1:
+                samples = _concat_samples(self, valid_files)
+                if samples is not None:
+                    total_duration = samples / 48000
+                    if total_duration >= 3600 * requested_split_hours + 0.1:
+                        try:
+                            self.split_audio_file(list_file, split_dir, folder_name, requested_split_hours,
+                                                  audio_files=audio_files, concat_samples=samples)
+                        except DirectSplitFailed as error:
+                            if self.cancel_flag.is_set():
+                                raise CommandCancelledError("Объединение остановлено") from error
+                            self.log("⚠️ Прямое объединение не прошло проверку. Использую общий MP3.", "WARNING")
+                            self.record_problem("Прямая разбивка не прошла проверку", "WARNING",
+                                                "direct_split_fallback", {"audio_count": len(valid_files)}, error)
+                        else:
+                            succeeded = True
+                            self.log("✅ Объединение и разбивка MP3 завершены за один этап", "SUCCESS")
+                            return
+
+            if self.cancel_flag.is_set():
+                raise CommandCancelledError("Объединение остановлено")
             if dashboard is not None:
                 dashboard.operation("Объединение аудио", f"MP3-файлов: {len(valid_files)} · "
                                     f"Длительность: {self.format_duration(total_duration)}",

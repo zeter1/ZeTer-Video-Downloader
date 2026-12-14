@@ -72,9 +72,10 @@ def preferred_saved_format_selector(workspace, language):
     vproto, aproto, video, audio = max(groups, key=groups.get)
     cap = f"[height={VIDEO_TARGET_HEIGHT}][height<={VIDEO_MAX_HEIGHT}]"
     lang = f"[language^=?{language}]" if language else ""
-    video_filter = f"[format_id={video}]{cap}[protocol={vproto}]{lang}"
+    # yt-dlp compares unquoted numeric filter values as numbers, but format IDs are strings.
+    video_filter = f'[format_id="{video}"]{cap}[protocol={vproto}]{lang}'
     if audio:
-        return f"bestvideo*{video_filter}+bestaudio[format_id={audio}][protocol={aproto}]{lang}"
+        return f'bestvideo*{video_filter}+bestaudio[format_id="{audio}"][protocol={aproto}]{lang}'
     return f"best{video_filter}"
 
 
@@ -210,6 +211,6 @@ def recover_completed_video(app, workspace, video_dir, url, expected_video_id):
                                            final_video_path=result, reason="download_success_temp_dir")
             app.record_problem("Восстановлен готовый MP4 прерванной загрузки", "INFO",
                                "yt_dlp_saved_mp4_recovered",
-                               {"url": url, "result_path": result}, resolved=True)
+                               {"url": url, "result_path": result})
         return True, result
     return False, None

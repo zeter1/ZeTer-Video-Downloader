@@ -11,6 +11,8 @@
 ## Главные инварианты
 - Запуск: `ZeTer Video Downloader .py` → `src/bootstrap.py` → `src/application.py`.
 - 1080p: максимум и цель задаются в `src/core/constants.py`.
+- Порядок загрузок и фоновых MP3 задаёт `src/downloads/pipeline.py`. Контракты докачки и разбивки находятся в `docs/ARCHITECTURE.md`.
+- Для диагностики очереди сверяйте `download_batches`, `events.jsonl`, `incidents.jsonl` и записи о готовых файлах. Текст справки генерирует `src/diagnostics/schema_manifest.py`. Итоги расследований находятся в `Логи проблем/Исправления.md`.
 - `src/core/runtime.py` — compatibility facade; новый код его не импортирует.
 - Wildcard imports запрещены.
 - Логи/история/настройки/пользовательские файлы не удалять без явного запроса.

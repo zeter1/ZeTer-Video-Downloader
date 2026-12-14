@@ -1,13 +1,15 @@
 """Одна задача скачивания и её worker-wrapper."""
 
+import math
 from pathlib import Path
 from time import monotonic
 import threading
 import traceback
 
 from src.core.concurrency import ThreadSafeList
-from src.core.constants import LOG_CATEGORY_DOWNLOAD_FAILED
-from src.core.errors import ProblematicDownloadSkipped
+from src.core.constants import AUDIO_DURATION_TOLERANCE_SEC, LOG_CATEGORY_DOWNLOAD_FAILED
+from src.core.errors import CommandCancelledError, ProblematicDownloadSkipped
+from src.core.session_settings import output_mode
 
 
 _YOUTUBE_DOWNLOAD_START_INTERVAL_SEC = 3.0
@@ -32,7 +34,7 @@ class DownloadTaskMixin:
     def download_single_video(self, url: str, index: int,
                                downloaded_videos: ThreadSafeList,
                                failed_urls: ThreadSafeList,
-                               problematic_downloads: ThreadSafeList, *, count_progress: bool = True) -> None:
+                               problematic_downloads: ThreadSafeList, *, count_progress: bool = True) -> str | None:
         dashboard = getattr(self, "_dashboard_session", None)
         status = "failed"
         ready_path = None
@@ -62,13 +64,35 @@ class DownloadTaskMixin:
                 dashboard.update(url, "downloading")
             result = self.run_yt_dlp_with_download_slot(url)
 
-            if result and self.wait_for_file(result):
+            mode = output_mode(self)
+            if result and mode == "audio":
+                source, duration = result
+                if dashboard is not None:
+                    dashboard.update(url, "checking")
+                decoded = self.get_decoded_audio_duration(Path(source))
+                expected = self.get_media_duration(source)
+                try:
+                    reported = float(duration)
+                except (TypeError, ValueError):
+                    reported = None
+                if (not decoded or not math.isfinite(decoded) or not expected or not math.isfinite(expected)
+                        or abs(decoded - expected) >= AUDIO_DURATION_TOLERANCE_SEC
+                        or (reported is not None and (not math.isfinite(reported)
+                            or abs(decoded - reported) >= AUDIO_DURATION_TOLERANCE_SEC))):
+                    failed_urls.append(url)
+                    self.record_problem("Звуковая дорожка неполная или повреждена", "ERROR",
+                                        "audio_source_invalid", {"url": url})
+                    return
+                downloaded_videos.append(source)
+                status, ready_path = "audio_source", source
+            elif result and self.wait_for_file(result):
                 if dashboard is not None:
                     dashboard.update(url, "checking")
                 is_valid, reason = self.validate_downloaded_video(result, url)
                 if is_valid:
                     self.log(f"✅ Проверка скачанного видео: {reason}", "SUCCESS")
-                    self._change_active_batch(url=url)
+                    if not self._change_active_batch(url=url):
+                        self._queue_history_error = True
                     # После успешного файла удаляем .part/.ytdl/.f137/.f140 хвосты этого ролика.
                     self.cleanup_download_temp_files(
                         Path(result).parent,
@@ -77,7 +101,13 @@ class DownloadTaskMixin:
                         reason="download_success_validated"
                     )
                     downloaded_videos.append(result)
-                    self.save_download_log(url)
+                    if mode == "both":
+                        if self.save_download_log(url) is False:
+                            self._queue_history_error = True
+                            self.log("⚠️ Видео сохранено, но запись в историю не удалась", "WARNING")
+                    else:
+                        self.remember_mode_result(url, "video")
+                    self.record_download_recovery(url, result)
                     status, ready_path = "video", result
                 else:
                     failed_urls.append(url)
@@ -117,6 +147,9 @@ class DownloadTaskMixin:
                         }
                     )
 
+        except CommandCancelledError:
+            self.cancel_flag.set()
+            raise
         except ProblematicDownloadSkipped as e:
             status = "problematic"
             item = e.to_log_item()
@@ -163,18 +196,19 @@ class DownloadTaskMixin:
                 dashboard.update(url, status, ready_path)
             if count_progress and not self.cancel_flag.is_set():
                 self.update_progress()
+        return ready_path
 
 
     def download_single_video_task(self, url: str, index: int,
                                     downloaded_videos: ThreadSafeList,
                                     failed_urls: ThreadSafeList,
-                                    problematic_downloads: ThreadSafeList, *, count_progress: bool = True) -> None:
+                                    problematic_downloads: ThreadSafeList, *, count_progress: bool = True) -> str | None:
         thread = threading.current_thread()
         self.download_threads.append(thread)
         try:
             if count_progress:
-                self.download_single_video(url, index, downloaded_videos, failed_urls, problematic_downloads)
+                return self.download_single_video(url, index, downloaded_videos, failed_urls, problematic_downloads)
             else:
-                self.download_single_video(url, index, downloaded_videos, failed_urls, problematic_downloads, count_progress=False)
+                return self.download_single_video(url, index, downloaded_videos, failed_urls, problematic_downloads, count_progress=False)
         finally:
             self.download_threads.remove(thread)

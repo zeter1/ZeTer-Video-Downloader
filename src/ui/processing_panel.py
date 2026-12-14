@@ -3,6 +3,8 @@ import tkinter as tk
 from tkinter import ttk
 from pathlib import Path
 
+from src.downloads.queue_state import can_resume_batch
+
 STATE_LABELS={"waiting":"Ожидает","active":"В работе","done":"Готово","partial":"С ошибками",
               "failed":"Ошибка","cancelled":"Остановлено","skipped":"Пропущено","not_run":"Не запускалось"}
 
@@ -92,7 +94,7 @@ class ProcessingPanel:
             lines.append((text,state))
         batch=getattr(self.owner,"_batch",None)
         resumable=(bool(outcome) and not self.owner.is_downloading and isinstance(batch,dict)
-                   and not batch.get("resume_disabled") and batch.get("status") in {"active","paused","audio_pending"})
+                   and can_resume_batch(batch))
         key=(summary,tuple(lines),bool(data["directory"]),resumable)
         if key==self.last: return
         self.last=key

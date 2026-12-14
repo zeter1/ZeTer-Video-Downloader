@@ -140,6 +140,20 @@ class DiagnosticsReportingMixin:
         }
 
 
+    def record_download_recovery(self, url, path):
+        """Close a real incident only after final validation, including a deferred pass."""
+        if not getattr(self, "problem_incident_records", None) or not self.should_write_problem_logs():
+            return
+        context = {"url": url, "expected_video_id": self.extract_video_id(url), "result_path": str(path)}
+        key = self._problem_incident_key({"context": context,
+                                          "url_diagnostics": self._url_diagnostics_for_problem_log(context)})
+        with self.problem_log_lock:
+            incident = self.problem_incident_records.get(key)
+            if not incident or incident.get("status") not in {"detected", "retrying"}:
+                return
+        self.record_problem("Результат проверен после повторной загрузки", "INFO",
+                            "yt_dlp_recovered_after_fallback", context, resolved=True)
+
     def record_problem(self, message: str, level: str = "ERROR",
                        operation: str = "unknown",
                        context: Optional[Dict] = None,

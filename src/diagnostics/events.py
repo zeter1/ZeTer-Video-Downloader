@@ -310,8 +310,14 @@ class DiagnosticsEventsMixin:
             or context.get("video_id")
             or (entry.get("url_diagnostics") or {}).get("video_id")
         )
+        # Retrying the same URL in a new queue must not reopen a terminal incident.
+        started = getattr(self, "download_start_time", None)
+        suffix = f":queue:{started}" if started else ""
         if video_id:
-            return f"video:{video_id}"
+            return f"video:{video_id}{suffix}"
+        normalized = (entry.get("url_diagnostics") or {}).get("normalized_url_md5")
+        if normalized:
+            return f"url:{normalized}{suffix}"
 
         media_path = (
             context.get("video_file")
@@ -322,7 +328,7 @@ class DiagnosticsEventsMixin:
             digest = hashlib.sha256(
                 str(media_path).casefold().encode("utf-8", errors="replace")
             ).hexdigest()[:16]
-            return f"media:{digest}"
+            return f"media:{digest}{suffix}"
 
         return f"signature:{entry.get('error_signature') or entry.get('problem_fingerprint', 'unknown')}"
 

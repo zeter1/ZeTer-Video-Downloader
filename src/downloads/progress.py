@@ -7,7 +7,7 @@ import time
 import tkinter as tk
 
 from src.core.constants import MAX_CONCURRENT_DL, MAX_SPLIT_HOURS
-from src.core.session_settings import session_setting
+from src.core.session_settings import OUTPUT_MODES, output_mode, session_setting
 from src.core.settings import normalize_audio_quality
 
 
@@ -30,7 +30,12 @@ class DownloadProgressMixin:
         except (TypeError, ValueError):
             split_hours = MAX_SPLIT_HOURS
 
+        mode = output_mode(self)
+        if hasattr(self, "output_choice"):
+            selected = self.output_choice.get()
+            mode = next((key for key, label in OUTPUT_MODES.items() if label == selected), mode)
         self.settings.update({
+            "output_mode": mode,
             "save_path": self.save_path.get(),
             "quality": "1080p",
             "audio_quality": normalize_audio_quality(session_setting(self, "audio_quality")),

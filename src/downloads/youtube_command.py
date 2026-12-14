@@ -10,7 +10,7 @@ from pathlib import Path
 
 from src.core.constants import VIDEO_MAX_HEIGHT, YT_DLP_EXTRACTOR_RETRIES, YT_DLP_FRAGMENT_RETRIES, YT_DLP_NETWORK_RETRY_PAUSE_SEC, YT_DLP_RETRIES, YT_DLP_SOCKET_TIMEOUT
 from src.core.download_temp import RESUME_RESULT_PREFIX, resume_workspace_key
-from src.core.session_settings import session_setting
+from src.core.session_settings import output_mode, session_setting
 from src.downloads.youtube_resume import saved_title, preferred_saved_format_selector
 
 
@@ -156,7 +156,7 @@ def build_ytdlp_download_command(
         "--progress",
         "--newline",
         "--throttled-rate", "100K",
-        "--continue", "--part",
+        "--continue", "--part", "--abort-on-unavailable-fragments",
         "--no-mtime",
         "--print", "before_dl:[DOWNLOAD_PLAN] id=%(id)s format_id=%(format_id)s protocol=%(protocol)s ext=%(ext)s height=%(height)s width=%(width)s vcodec=%(vcodec)s acodec=%(acodec)s language=%(language)s format_note=%(format_note)s",
         "--print", f"after_move:{RESUME_RESULT_PREFIX}%(filepath)s",
@@ -184,14 +184,29 @@ def build_ytdlp_download_command(
         YOUTUBE_PREFERRED_AUDIO_LANGUAGE if is_youtube else "",
     ))
 
-    if (is_youtube and not strategy.get("progressive_format") and not strategy.get("fallback_format")
+    audio_only = output_mode(app) == "audio"
+    if audio_only:
+        # A combined stream is the last resort for sites without audio-only formats.
+        lang = f"[language^={YOUTUBE_PREFERRED_AUDIO_LANGUAGE}]" if is_youtube else ""
+        combined = f"best[height<={VIDEO_MAX_HEIGHT}]"
+        if strategy.get("progressive_format"):
+            selectors = [combined]
+        elif strategy.get("fallback_format"):
+            selectors = ["bestaudio", combined]
+        else:
+            selectors = ["bestaudio[protocol^=http][protocol!*=dash]"]
+        cmd[cmd.index("-f") + 1] = "/".join(
+            choice for item in selectors for choice in ([item + lang, item] if lang else [item]))
+        cmd[cmd.index("-S") + 1] = "lang,abr,asr,height"
+        cmd.extend(["--print", "after_move:[ZVD_DURATION] %(duration)s"])
+    elif (is_youtube and not strategy.get("progressive_format") and not strategy.get("fallback_format")
             and strategy.get("format_profile") != "any" and "--downloader" not in strategy_args):
         saved_selector = preferred_saved_format_selector(download_temp_dir, YOUTUBE_PREFERRED_AUDIO_LANGUAGE)
         if saved_selector:
             index = cmd.index("-f") + 1
             cmd[index] = saved_selector + "/" + cmd[index]
 
-    if session_setting(app, "download_subtitles"):
+    if not audio_only and session_setting(app, "download_subtitles"):
         cmd.extend(["--write-sub", "--write-auto-sub", "--sub-lang", "ru,en"])
 
     # --trim-filenames also truncates the directory on current yt-dlp.

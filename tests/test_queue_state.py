@@ -140,6 +140,70 @@ class QueueRecoveryTests(unittest.TestCase):
         reopened.resume_paused_download()
         reopened.start_download.assert_not_called()
 
+    def test_manual_retry_failed_legacy_queue_reuses_verified_pairs_in_original_order(self):
+        from src.downloads.pipeline import process_queue
+        from src.core.concurrency import ThreadSafeList
+        from src.downloads.session_view import DownloadSessionView
+        import threading
+        first = self.app()
+        links = self.urls[:41]
+        missing = [links[i] for i in (0, 11, 13, 18, 26)]
+        first.begin_download_batch(links, links, str(self.destination), datetime.now().astimezone())
+        video_dir, audio_dir = self.destination / "Видео", self.destination / "Аудио"
+        video_dir.mkdir()
+        audio_dir.mkdir()
+        for i, url in enumerate(links):
+            if url in missing:
+                continue
+            video, audio = video_dir / f"{i}.mp4", audio_dir / f"{i}.mp3"
+            video.write_bytes(b"verified video")
+            audio.write_bytes(b"verified audio")
+            first.prepare_media_receipt("video_files", url, video, video)
+            first.prepare_media_receipt("audio_files", video.name, audio, audio)
+            first._change_active_batch(url=url)
+        first._change_active_batch(status="failed")
+        legacy = read_batch(first._batch_path)
+        legacy.pop("output_mode")
+        first._atomic_write_json_file(first._batch_path, legacy)
+        original = first._batch_path.read_bytes()
+        reopened = self.app()
+        reopened.is_url_downloaded.return_value = True
+        reopened.resume_queue_btn = Mock()
+        reopened.resume_interrupted_download()
+        reopened.start_download.assert_not_called()
+        reopened.resume_queue_btn.configure.assert_called_with(text="Докачать пропущенные")
+        reopened.resume_paused_download()
+        reopened.start_download.assert_called_once_with(resume_urls=missing)
+        self.assertEqual(first._batch_path.read_bytes(), original)
+        reopened.cancel_flag = threading.Event()
+        reopened.settings = {"audio_quality": "128k", "skip_downloaded": False}
+        reopened.max_concurrent = 2
+        reopened._dashboard_session = DownloadSessionView(missing, [u for u in links if u not in missing])
+        reopened._dashboard_session.telemetry.configure(41, True, True)
+        fetched, encoded = [], []
+        def download(url, index, videos, *args):
+            fetched.append(url)
+            path = str(video_dir / f"{links.index(url)}.mp4")
+            videos.append(path)
+            reopened._dashboard_session.update(url, "video", path)
+            return path
+        def encode(paths, destination, **kwargs):
+            src = Path(paths[0])
+            encoded.append(src.stem)
+            out = str(destination / f"{src.stem}.mp3")
+            reopened._dashboard_session.audio(src, "done", out)
+            return [out]
+        reopened.download_single_video_task = download
+        reopened.convert_videos_to_audio = encode
+        _, sources, outputs = process_queue(reopened, missing, [ThreadSafeList() for _ in range(3)], audio_dir)
+        self.assertCountEqual(fetched, missing)
+        self.assertCountEqual(encoded, ["0", "11", "13", "18", "26"])
+        self.assertEqual(len(sources), 41)
+        self.assertEqual([Path(p).stem for p in outputs], [str(i) for i in range(41)])
+        self.assertEqual(first._batch_path.read_bytes(), original)
+        reopened._dashboard_session.finish("completed")
+        self.assertEqual(reopened._dashboard_session.result(), (41, 0))
+
     def test_cancel_stops_workers_even_when_pause_cannot_be_saved(self):
         app = self.app()
         archive = self.new_batch(app)

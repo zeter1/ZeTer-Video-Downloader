@@ -122,6 +122,32 @@ class DashboardSessionTests(unittest.TestCase):
         app.main_progress = {}
         return app
 
+    def test_final_partial_queue_shows_exact_ready_count_and_clears_recovered_errors(self):
+        app = self.make_dashboard("")
+        app.progress_heading = Mock()
+        urls = [f"https://vimeo.com/{i}" for i in range(41)]
+        view = app._dashboard_session = DownloadSessionView(urls)
+        ledger = view.telemetry
+        ledger.configure(41, True, True)
+        ledger.start_download(41)
+        for i, url in enumerate(urls):
+            if i >= 31:
+                view.update(url, "failed")
+            if i < 36:
+                path = f"clip{i}.mp4"
+                view.update(url, "video", path)
+                view.audio(path, "done", f"clip{i}.mp3")
+        ledger.end("download", "partial")
+        for stage in ("convert", "merge", "split", "publish"):
+            ledger.begin(stage, 36 if stage == "convert" else 1)
+            ledger.end(stage)
+        view.finish("failed")
+        app.refresh_download_dashboard()
+        self.assertEqual(view.result(), (36, 5))
+        self.assertEqual(ledger.snapshot()["error_count"], 5)
+        self.assertEqual(app.progress_percent.configure.call_args.kwargs["text"], "36 из 41")
+        self.assertAlmostEqual(app.main_progress["value"], 100 * 36/41)
+
     def test_draft_uses_same_validation_as_start_and_reuses_results_when_idle(self):
         supported = 'https://vimeo.com/123'
         unsupported = 'https://vimeo.com.example/123'

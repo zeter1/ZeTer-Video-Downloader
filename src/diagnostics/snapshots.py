@@ -183,6 +183,11 @@ class DiagnosticsSnapshotsMixin:
 
 
     def _safe_var_value(self, attr_name: str, fallback=None):
+        if threading.current_thread() is not threading.main_thread():
+            snapshot = getattr(self, "download_settings_snapshot", None)
+            if attr_name == "concurrent_var":
+                return getattr(self, "max_concurrent", fallback)
+            return snapshot.get(attr_name, fallback) if isinstance(snapshot, dict) else fallback
         try:
             var = getattr(self, attr_name)
             return var.get() if hasattr(var, "get") else var

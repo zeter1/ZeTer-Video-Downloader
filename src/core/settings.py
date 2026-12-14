@@ -9,6 +9,7 @@ from datetime import datetime
 import json
 
 from src.core.constants import AUDIO_QUALITIES, DEFAULT_AUDIO_QUALITY, MAX_CONCURRENT_DL, MAX_SPLIT_HOURS
+from src.core.session_settings import output_mode
 
 
 def normalize_audio_quality(value):
@@ -83,6 +84,7 @@ class SettingsMixin:
         default_settings = {
             "save_path": str(Path.home() / "Downloads"),
             "quality": "1080p",
+            "output_mode": "both",
             "audio_quality": DEFAULT_AUDIO_QUALITY,
             "concurrent_downloads": 2,
             "download_subtitles": False,
@@ -118,6 +120,7 @@ class SettingsMixin:
         )
         # Качество видео больше не выбирается пользователем: всегда авто до 1080p.
         self.settings["quality"] = "1080p"
+        self.settings["output_mode"] = output_mode(self)
         self.settings["skip_downloaded"] = self.settings["skip_downloaded"] is not False
         self.settings["audio_quality"] = normalize_audio_quality(self.settings["audio_quality"])
         self.settings["proxy_enabled"] = bool(self.settings.get("proxy_enabled", False))

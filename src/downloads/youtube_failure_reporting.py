@@ -36,6 +36,7 @@ def report_failed_attempt(
     download_temp_dir,
     expected_video_id: str,
     progressed: bool = False,
+    gained_bytes: int = 0,
 ) -> FailedAttemptReport:
     combined_error = "\n".join(
         part for part in (result.stderr, result.stdout) if part
@@ -87,7 +88,9 @@ def report_failed_attempt(
             "network_failure_count": network_failure_count,
             "slow_network_failure_count": slow_network_failure_count,
             "is_network_error": is_network_error,
-            "download_progress_preserved": progressed,
+            "download_progress_preserved": progressed or gained_bytes > 0,
+            "download_growth_bytes": gained_bytes,
+            "useful_download_growth": progressed,
             "will_retry": will_retry,
             "remaining_strategy_count": max(0, strategy_count - attempt),
             "failure_analysis": analysis,

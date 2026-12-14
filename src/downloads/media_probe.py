@@ -62,7 +62,7 @@ class MediaProbeMixin:
         return [
             "ffprobe", "-v", "error", "-show_entries",
             "format=format_name,duration:format_tags=major_brand:"
-            "stream=codec_type,width,height,duration,bit_rate,sample_rate:stream_disposition=attached_pic",
+            "stream=codec_type,codec_name,channels,width,height,duration,bit_rate,sample_rate:stream_disposition=attached_pic",
             "-of", "json", str(media_file),
         ]
 
@@ -114,8 +114,14 @@ class MediaProbeMixin:
         key = (identity, video)
         batch = getattr(self, "_batch_video_decodes", None)
         batch_path = None
+        audio_batch = getattr(self, "_batch_audio_decodes", None)
+        retain_audio = (not video and identity is not None and audio_batch is not None
+                        and Path(media_file).suffix.lower() == ".mp3"
+                        and Path(media_file).absolute().parent == audio_batch[0])
         with _MEDIA_PROBE_CACHE_LOCK:
             cache = vars(self).setdefault("_media_decode_cache", OrderedDict())
+            if retain_audio and identity in audio_batch[1]:
+                return audio_batch[1][identity]
             if video and identity is not None and batch is not None:
                 directory, validated = batch
                 path = Path(media_file).absolute()
@@ -168,6 +174,10 @@ class MediaProbeMixin:
 
         if identity is not None:
             with _MEDIA_PROBE_CACHE_LOCK:
+                # Reuse a fully decoded individual MP3 after its atomic rename,
+                # even if a long queue has evicted it from the ordinary LRU cache.
+                if retain_audio and len(audio_batch[1]) < MAX_URLS_PER_SESSION:
+                    audio_batch[1][identity] = decoded
                 cache[key] = decoded
                 cache.move_to_end(key)
                 if len(cache) > _MEDIA_PROBE_CACHE_SIZE:

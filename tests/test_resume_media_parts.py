@@ -158,8 +158,8 @@ class ResumeMediaPartsTests(unittest.TestCase):
         part = workspace / f"ZVD-{workspace.name[10:18]} [native-https+https-137+140-1] title.f137.mp4.part"
         part.write_bytes(b"partial bytes")
         selector = preferred_saved_format_selector(workspace, "ru")
-        self.assertIn("[format_id=137][height=1080][height<=1080]", selector)
-        self.assertIn("[format_id=140-1][protocol=https]", selector)
+        self.assertIn('[format_id="137"][height=1080][height<=1080]', selector)
+        self.assertIn('[format_id="140-1"][protocol=https]', selector)
         previous = [{"name": part.name}]
         self.assertFalse(resume_plan_changed("[DOWNLOAD_PLAN] format_id=137+140-1 protocol=https+https", previous))
         self.assertTrue(resume_plan_changed("[DOWNLOAD_PLAN] format_id=299+140-1 protocol=https+https", previous))

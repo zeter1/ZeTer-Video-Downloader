@@ -12,10 +12,38 @@ import subprocess
 from src.core.constants import AUDIO_DURATION_TOLERANCE_SEC, CONVERT_TIMEOUT_SEC, LOG_CATEGORY_DOWNLOAD_FAILED
 from src.core.errors import CommandCancelledError
 from src.core.session_settings import session_setting
+from src.core.download_temp import owned_resume_directory, resume_media_title, plain_download_path
+from src.downloads.queue_state import media_fingerprint
+
+
+def _owned_audio_source(path, audio_dir):
+    return (path.absolute().parent.parent == audio_dir.absolute() / "_temp_downloads"
+            and owned_resume_directory(path.parent) and plain_download_path(path)
+            and resume_media_title(path, path.parent) != path.name)
+
+
+def _release_audio_source(app, source, fingerprint, audio_dir, url, output):
+    """Remove only this transfer after a verified MP3 was published and recorded."""
+    try:
+        batch = getattr(app, "_batch", None)
+        if (not batch or app.cancel_flag.is_set()
+                or app.batch_audio_outputs_for_url(batch, url) != str(output)):
+            return
+        with app.file_lock:
+            if (_owned_audio_source(source, audio_dir) and media_fingerprint(source) == fingerprint
+                    and not app.cancel_flag.is_set()):
+                source.unlink()
+    except OSError as error:
+        app.record_problem("Временная дорожка сохранена после создания MP3", "WARNING",
+                           "audio_source_cleanup_failed", {"audio_file": str(output)}, error)
+
 
 
 class AudioConvertMixin:
-    def convert_videos_to_audio(self, video_paths: List[str], audio_dir: Path) -> List[str]:
+    def convert_videos_to_audio(self, video_paths: List[str], audio_dir: Path, *,
+                                streaming=False, audio_url=None, quality=None) -> List[str]:
+        if audio_url and len(video_paths) != 1:
+            raise ValueError("Ожидалась одна аудиодорожка")
         dashboard = getattr(self, "_dashboard_session", None)
         video_files: List[Path] = []
         seen: Set[Path] = set()
@@ -27,16 +55,18 @@ class AudioConvertMixin:
                 resolved = path
             if resolved in seen:
                 continue
-            if path.exists() and self.is_supported_video_file(path):
+            if (_owned_audio_source(path, audio_dir) if audio_url
+                    else path.exists() and self.is_supported_video_file(path)):
                 video_files.append(path)
                 seen.add(resolved)
 
         ledger = getattr(dashboard, "telemetry", None)
         if ledger is not None:
             ledger.disk()
-            ledger.begin("convert", len(video_files))
+            if not streaming:
+                ledger.begin("convert", len(video_files))
         if not video_files:
-            if ledger is not None:
+            if ledger is not None and not streaming:
                 ledger.end("convert", "skipped")
             self.log("⚠️ Нет видео текущей сессии для конвертации", "WARNING")
             return []
@@ -44,7 +74,7 @@ class AudioConvertMixin:
         self.log(f"🎵 КОНВЕРТАЦИЯ {len(video_files)} ВИДЕО ТЕКУЩЕЙ СЕССИИ", "INFO")
         converted: List[str] = []
         failed_conversions: List[Dict] = []
-        audio_quality_setting = session_setting(self, "audio_quality")
+        audio_quality_setting = quality or session_setting(self, "audio_quality")
 
         for idx, video_file in enumerate(video_files, 1):
             if self.cancel_flag.is_set():
@@ -56,9 +86,14 @@ class AudioConvertMixin:
                                     video=video_file)
             audio_dir.mkdir(parents=True, exist_ok=True)
             # Equal names/durations do not establish that an MP3 belongs to this video.
-            audio_file = self.make_unique_media_path(audio_dir / f"{video_file.stem}.mp3")
+            fingerprint = media_fingerprint(video_file) if audio_url else None
+            name = Path(resume_media_title(video_file, video_file.parent)).stem if audio_url else video_file.stem
+            audio_file = self.make_unique_media_path(audio_dir / f"{name}.mp3")
 
-            source_duration = self.get_media_duration(str(video_file))
+            source_duration = (self.get_decoded_audio_duration(video_file) if audio_url
+                               else self.get_media_duration(str(video_file)))
+            if audio_url and not source_duration:
+                raise RuntimeError("Не удалось повторно подтвердить аудиодорожку")
             if ledger is not None:
                 ledger.video_duration(video_file, source_duration)
             self.log(
@@ -77,7 +112,9 @@ class AudioConvertMixin:
                 "-i", str(video_file),
                 "-map", "0:a:0", "-vn",
             ]
-            if source_duration > 0:
+            if audio_url:
+                cmd.extend(["-af", "asetpts=N/SR/TB"])
+            elif source_duration > 0:
                 audio_filter += ",apad"
                 cmd.extend(["-af", audio_filter, "-t", f"{source_duration:.3f}"])
             else:
@@ -93,7 +130,7 @@ class AudioConvertMixin:
             failures_before = len(failed_conversions)
             no_audio_stream = False
             try:
-                if not self.validate_video_packets(video_file):
+                if not audio_url and not self.validate_video_packets(video_file):
                     reason = "FFmpeg не смог полностью прочитать исходное видео и аудио"
                     self.log(f"[{idx}/{len(video_files)}] ❌ {video_file.name}: {reason}", "ERROR")
                     failed_conversions.append({
@@ -122,7 +159,7 @@ class AudioConvertMixin:
                             "ERROR", "convert_video_to_audio_no_stream", failed_conversions[-1],
                         )
                     continue
-                saved = self.existing_batch_audio(video_file, audio_dir)
+                saved = None if audio_url else self.existing_batch_audio(video_file, audio_dir)
                 if saved:
                     converted.append(saved)
                     continue
@@ -155,7 +192,16 @@ class AudioConvertMixin:
                 if not ffmpeg_error and ok:
                     with self.file_lock:
                         audio_file = self.make_unique_media_path(audio_file)
-                        self.prepare_media_receipt("audio_files", video_file.name, temp_audio_file, audio_file)
+                        if self.cancel_flag.is_set():
+                            raise CommandCancelledError("Запись MP3 отменена")
+                        if audio_url:
+                            if media_fingerprint(video_file) != fingerprint:
+                                raise OSError("Аудиодорожка изменилась во время конвертации")
+                            self.prepare_media_receipt("audio_only_files", audio_url, temp_audio_file, audio_file)
+                        else:
+                            self.prepare_media_receipt("audio_files", video_file.name, temp_audio_file, audio_file)
+                        if self.cancel_flag.is_set():
+                            raise CommandCancelledError("Запись MP3 отменена")
                         temp_audio_file.rename(audio_file)
                     sz  = audio_file.stat().st_size / (1024 * 1024)
                     self.log(
@@ -165,6 +211,16 @@ class AudioConvertMixin:
                         "SUCCESS"
                     )
                     converted.append(str(audio_file))
+                    if audio_url:
+                        self.remember_mode_result(audio_url, "audio")
+                        self.record_download_recovery(audio_url, audio_file)
+                        _release_audio_source(self, video_file, fingerprint, audio_dir, audio_url, audio_file)
+                    else:
+                        batch = getattr(self, "_batch", None) or {}
+                        for url, receipt in batch.get("video_files", {}).items():
+                            if receipt[0] == video_file.name:
+                                self.remember_mode_result(url, "audio")
+                                break
                 else:
                     err = self._diagnostic_stderr_excerpt(r.stderr) or reason
                     partial_audio = self.move_audio_to_manual_processing(
@@ -247,14 +303,14 @@ class AudioConvertMixin:
             finally:
                 if dashboard is not None:
                     status = ("done" if len(converted) > converted_before else
-                              "video" if self.cancel_flag.is_set() else
+                              ("cancelled" if audio_url else "video") if self.cancel_flag.is_set() else
                               "audio_missing" if no_audio_stream else "audio_error")
                     reason = (failed_conversions[-1]["reason"] if len(failed_conversions) > failures_before else "")
                     dashboard.audio(video_file, status, converted[-1] if status == "done" else None, reason=reason)
-                if ledger is not None:
+                if ledger is not None and not streaming:
                     ledger.advance("convert", len(converted)+len(failed_conversions), len(failed_conversions))
 
-        if ledger is not None and not self.cancel_flag.is_set():
+        if ledger is not None and not streaming and not self.cancel_flag.is_set():
             ledger.end("convert", "partial" if failed_conversions or len(converted)<len(video_files) else "done")
         if self.cancel_flag.is_set():
             self.log(

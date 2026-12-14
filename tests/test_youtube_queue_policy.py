@@ -73,6 +73,37 @@ class QueuePolicyTests(unittest.TestCase):
         calls = self.run_queue_video(plan, "generic transient failure", "https://youtube.com/watch?v=next")
         self.assertEqual(len(calls), 1)
         self.assertIn("--force-ipv4", calls[0].args[0])
+        skipped = [call for call in self.app.record_problem.call_args_list
+                   if call.args[2] == "yt_dlp_strategy_skipped"]
+        self.assertTrue(skipped)
+        self.assertFalse(any(call.kwargs.get("resolved") for call in skipped))
+
+    def test_repeated_tiny_growth_tries_another_full_hd_protocol_then_stops(self):
+        plan, _, _ = build_ytdlp_strategy_plan(self.app, "https://youtube.com/watch?v=id", "1080p")
+        target = self.setup.download_temp_dir / "video.mp4.part"
+        target.write_bytes(b"existing")
+        attempted = []
+        def reset(cmd, *_):
+            attempted.append(cmd[cmd.index("-f") + 1])
+            with target.open("ab") as stream:
+                stream.write(b"x" * 2048)
+            return subprocess.CompletedProcess(cmd, 1, "", "ERROR: ConnectionResetError [WinError 10054]")
+        self.app.run_command = reset
+        with patch("src.downloads.youtube_downloader.build_ytdlp_strategy_plan",
+                   return_value=(plan, [], "1")), patch.object(self.app.cancel_flag, "wait", return_value=False):
+            self.assertIsNone(self.app.method_yt_dlp("https://youtube.com/watch?v=id"))
+        self.assertEqual(len(attempted), 5)
+        self.assertTrue(all("height<=1080" in item for item in attempted))
+        self.assertIn("bestvideo*", attempted[3])
+        self.assertNotIn("protocol^=http", attempted[3])
+        self.assertNotIn("bestvideo", attempted[4])
+        self.assertEqual(target.read_bytes(), b"existing" + b"x" * (5 * 2048))
+        calls = self.run_queue_video(plan, "ERROR: ConnectionResetError [WinError 10054]")
+        self.assertEqual(len(calls), 4)
+        self.assertNotIn("--http-chunk-size", calls[0].args[0])
+        self.assertIn("1M", calls[1].args[0])
+        self.assertNotIn("protocol^=http", calls[2].args[0][calls[2].args[0].index("-f") + 1])
+        self.assertNotIn("bestvideo", calls[3].args[0][calls[3].args[0].index("-f") + 1])
 
     def test_real_strategy_plan_never_opens_a_browser_cookie_database(self):
         plan, _, _ = build_ytdlp_strategy_plan(self.app, "https://youtube.com/watch?v=id", "1080p")
@@ -239,8 +270,8 @@ class QueuePolicyTests(unittest.TestCase):
              patch("src.downloads.youtube_downloader.finalize_lower_quality_candidate", return_value=None):
             self.app.method_yt_dlp("fixture")
         commands = [call.args[0] for call in self.app.run_command.call_args_list]
-        self.assertIn("[format_id!=136]", commands[1][commands[1].index("-f") + 1])
-        self.assertNotIn("[format_id!=136]", commands[2][commands[2].index("-f") + 1])
+        self.assertIn('[format_id!="136"]', commands[1][commands[1].index("-f") + 1])
+        self.assertNotIn('[format_id!="136"]', commands[2][commands[2].index("-f") + 1])
         self.assertNotIn("bestaudio[format_id!=", commands[1][commands[1].index("-f") + 1])
 
     def test_verified_reserve_reuses_catalog_miss_but_checks_distinct_client_and_progressive(self):
@@ -277,7 +308,7 @@ class QueuePolicyTests(unittest.TestCase):
         for command in commands[1:]:
             selector = command[command.index("-f") + 1]
             self.assertIn("[height>720]", selector)
-            self.assertNotIn("[format_id!=136]", selector)
+            self.assertNotIn('[format_id!="136"]', selector)
         self.assertEqual(self.app.youtube_queue_capabilities.ios_failed_videos, {})
 
     def test_uncertain_catalog_retries_use_failure_budget_without_disabling_ios(self):

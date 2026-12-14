@@ -13,6 +13,7 @@ python scripts/codex_scope.py "описание задачи"
 
 | Задача | Читать сначала | Затем при необходимости |
 |---|---|---|
+| Скорость очереди и режим сохранения | `downloads/pipeline.py`, `downloads/youtube_queue_policy.py`, `core/session_settings.py` | `tests/test_accelerated_queue.py`, `tests/test_fast_audio.py` |
 | Скачивание не стартует | `downloads/manager.py`, `task.py` | `progress.py`, `core/session_settings.py` |
 | Очередь пропала или не возобновилась | `downloads/queue_state.py`, `app/paths.py` | `manager.py`, `downloads/files.py`, `tests/test_queue_state.py` |
 | yt-dlp lifecycle/fallback | `downloads/youtube_downloader.py` | `youtube_attempt.py`, `youtube_success.py`, `youtube_finalize.py` |

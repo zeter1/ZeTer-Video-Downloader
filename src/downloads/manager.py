@@ -5,8 +5,6 @@
 
 from typing import List
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import as_completed
 from datetime import datetime
 from tkinter import messagebox
 import threading
@@ -16,10 +14,11 @@ import tkinter as tk
 from src.core.concurrency import ThreadSafeList
 from src.core.constants import DEFAULT_PROXY_EXAMPLE, LOG_CATEGORY_DOWNLOAD_FAILED, MAX_CONCURRENT_DL, MAX_URLS_PER_SESSION
 from src.core.errors import CommandCancelledError
-from src.core.session_settings import session_setting
+from src.core.session_settings import OUTPUT_MODES, output_mode, session_setting
 from src.core.settings import normalize_audio_quality
 from src.downloads.session_view import initialize_download_progress
-from src.downloads.youtube_queue_policy import reset_queue_capabilities, retry_deferred_downloads
+from src.downloads.youtube_queue_policy import reset_queue_capabilities
+from src.downloads.pipeline import process_queue
 
 
 class DownloadManagerMixin:
@@ -43,6 +42,7 @@ class DownloadManagerMixin:
             video_dir = Path(session_setting(self, "save_path")) / "Видео"
             # Retain validated final MP4s until audio conversion completes.
             self._batch_video_decodes = (video_dir.absolute(), {})
+            self._batch_audio_decodes = ((video_dir.parent / "Аудио").absolute(), {})
             if retry_audio_url is not None:
                 summary.update(self._run_queue_audio_retry(retry_audio_url))
                 return
@@ -76,11 +76,12 @@ class DownloadManagerMixin:
         finally:
             # _run_download_session has left its executor: all workers stopped.
             self._batch_video_decodes = None
+            self._batch_audio_decodes = None
             try:
                 self.write_problem_session_summary(self.download_outcome, summary)
             finally:
                 try:
-                    if video_dir is not None and retry_audio_url is None:
+                    if video_dir is not None and retry_audio_url is None and output_mode(self) != "audio":
                         self.cleanup_empty_download_temp_roots(video_dir)
                 finally:
                     self.finish_download()
@@ -129,6 +130,7 @@ class DownloadManagerMixin:
 
     def _run_download_session(self, urls: List[str]) -> dict:
         reset_queue_capabilities(self)
+        self._queue_history_error = False
         dashboard = getattr(self, "_dashboard_session", None)
         ledger = getattr(dashboard, "telemetry", None)
         if ledger is not None:
@@ -141,104 +143,35 @@ class DownloadManagerMixin:
         downloaded_videos: ThreadSafeList = ThreadSafeList()
         failed_urls: ThreadSafeList = ThreadSafeList()
         problematic_downloads: ThreadSafeList = ThreadSafeList()
-        current_downloaded: List[str] = []
-        converted: List[str] = []
         pending_audio_count = 0
 
         save_dir  = Path(session_setting(self, "save_path"))
         audio_dir = save_dir / "Аудио"
-        audio_dir.mkdir(parents=True, exist_ok=True)
+        mode = output_mode(self)
+        if mode != "video":
+            audio_dir.mkdir(parents=True, exist_ok=True)
         video_dir = save_dir / "Видео"
-        video_dir.mkdir(parents=True, exist_ok=True)
-
-        stale_count = self.cleanup_stale_download_temp_files(video_dir)
-        stale_temp_dirs = self.cleanup_stale_download_temp_dirs(video_dir)
+        stale_count = stale_temp_dirs = 0
+        if mode != "audio":
+            video_dir.mkdir(parents=True, exist_ok=True)
+            stale_count = self.cleanup_stale_download_temp_files(video_dir)
+            stale_temp_dirs = self.cleanup_stale_download_temp_dirs(video_dir)
         if stale_count:
             self.log(f"🧹 Перед новой сессией очищены старые временные хвосты yt-dlp: {stale_count}", "INFO")
         if stale_temp_dirs:
             self.log(f"🧹 Перед новой сессией очищены старые временные папки yt-dlp: {stale_temp_dirs}", "INFO")
 
-        self.log(f"📺 СКАЧИВАНИЕ {len(urls)} ВИДЕО", "INFO")
+        self.log(f"К загрузке ссылок — {len(urls)}", "INFO")
         self.log(
-            f"🚀 Параллельные загрузки: {self.max_concurrent}. "
-            "YouTube больше не блокируется одним общим слотом.",
+            f"🚀 Одновременных загрузок — до {self.max_concurrent}. При обрывах снизим нагрузку.",
             "INFO"
         )
         self.download_threads.clear()
 
-        with ThreadPoolExecutor(max_workers=self.max_concurrent) as executor:
-            futures = {}
-            for i, url in enumerate(urls):
-                if self.cancel_flag.is_set():
-                    self.log("🛑 Загрузка отменена пользователем", "WARNING")
-                    break
-                if self.should_skip_downloaded(url):
-                    if dashboard is not None:
-                        dashboard.update(url, "skipped")
-                    self.log(f"⚠️ Пропущено (уже скачано ранее): {url}", "WARNING")
-                    self.update_progress()
-                    continue
-                future = executor.submit(
-                    self.download_single_video_task, url, i + len(getattr(self, "_resume_completed_urls", ())),
-                    downloaded_videos, failed_urls, problematic_downloads
-                )
-                futures[future] = url
-
-            for future in as_completed(futures):
-                try:
-                    future.result()
-                except CommandCancelledError:
-                    self.cancel_flag.set()
-                except Exception as error:
-                    failed_url = futures[future]
-                    if dashboard is not None:
-                        dashboard.update(failed_url, "failed")
-                    if failed_url not in failed_urls.copy():
-                        failed_urls.append(failed_url)
-                    self.record_problem(
-                        "Необработанная ошибка задачи скачивания", "ERROR",
-                        "download_worker_failed", {"url": failed_url}, error,
-                    )
-                if self.cancel_flag.is_set():
-                    for f in futures:
-                        f.cancel()
-                    break
-
-        retry_deferred_downloads(self, urls, downloaded_videos, failed_urls, problematic_downloads)
-        if ledger is not None and not self.cancel_flag.is_set():
-            ledger.end("download", "partial" if failed_urls.copy() or problematic_downloads.copy() else "done")
-        if not self.cancel_flag.is_set():
-            existing_videos = {}
-            for url, path in self.batch_existing_videos().items():
-                if not self.is_url_downloaded(url):
-                    valid, reason = self.validate_downloaded_video(path, url)
-                    if not valid:
-                        failed_urls.append(url)
-                        manual_video = self.move_video_to_manual_processing(path, "recovered_video_validation_failed")
-                        if dashboard is not None:
-                            dashboard.update(url, "failed")
-                        self.log(f"❌ Восстановленное видео не прошло проверку: {reason}", "ERROR",
-                                 category=LOG_CATEGORY_DOWNLOAD_FAILED)
-                        self.record_problem(
-                            "Восстановленное видео не прошло проверку и не записано в историю",
-                            "ERROR", "recovered_video_validation_failed",
-                            {"url": url, "video_path": manual_video, "original_video_path": path, "reason": reason},
-                        )
-                        continue
-                    if not self.save_download_log(url, if_missing=True):
-                        raise OSError("Не удалось восстановить запись о готовом видео в истории скачиваний")
-                existing_videos[url] = path
-            current_downloaded = list(dict.fromkeys([
-                *existing_videos.values(), *downloaded_videos.copy(),
-            ]))
-            if dashboard is not None:
-                for url, path in existing_videos.items():
-                    dashboard.update(url, "video", path)
-                if current_downloaded:
-                    dashboard.phase("Создание MP3")
-            converted = self.convert_videos_to_audio(current_downloaded, audio_dir)
-
-            if not self.cancel_flag.is_set() and len(converted) < len(current_downloaded):
+        existing_videos, current_downloaded, converted = process_queue(
+            self, urls, (downloaded_videos, failed_urls, problematic_downloads), audio_dir)
+        if not self.cancel_flag.is_set() and mode != "video":
+            if mode == "both" and len(converted) < len(current_downloaded):
                 pending_audio_count = sum(
                     existing_videos.get(url) == path
                     and not self.existing_batch_audio(Path(path), audio_dir)
@@ -350,12 +283,15 @@ class DownloadManagerMixin:
 
         self.download_outcome = (
             "cancelled" if self.cancel_flag.is_set() else
-            "failed" if current_failed or current_problematic or len(converted) < len(current_downloaded)
+            "failed" if current_failed or current_problematic or self._queue_history_error
+            or (mode != "video" and len(converted) < len(current_downloaded))
             else "completed"
         )
         return {
-            "downloaded_video_count": len(downloaded_videos),
+            "downloaded_video_count": len(downloaded_videos) if mode != "audio" else 0,
+            "output_mode": mode,
             "failed_download_count": len(current_failed),
+            "history_write_failed": self._queue_history_error,
             "problematic_download_count": len(current_problematic),
             "converted_audio_count": len(converted),
             "pending_audio_count": pending_audio_count,
@@ -442,8 +378,9 @@ class DownloadManagerMixin:
         # прокси/VPN и ничего не доказывает о доступности выбранного сайта.
 
         started = datetime.now().astimezone()
-        resume_paused = (retry_audio_url is None and resume_urls is not None
-                         and self._batch["status"] == "paused")
+        previous_status = (self._batch["status"]
+                           if retry_audio_url is None and resume_urls is not None else None)
+        manual_resume = previous_status in ("paused", "failed")
         try:
             if resume_urls is None:
                 directory = str(Path(session_setting(self, "save_path")).expanduser().resolve())
@@ -454,8 +391,8 @@ class DownloadManagerMixin:
                 self.begin_download_batch(all_urls, urls, directory, started, audio_options=audio_options)
             else:
                 directory = self._batch["directory"]
-                if resume_paused and not self._change_active_batch(
-                    status="active", expected_status="paused", respect_batch_urls=True,
+                if manual_resume and not self._change_active_batch(
+                    status="active", expected_status=previous_status, respect_batch_urls=True,
                 ):
                     raise OSError("Не удалось возобновить очередь")
         except (OSError, ValueError, RuntimeError):
@@ -464,6 +401,8 @@ class DownloadManagerMixin:
                 "Не удалось сохранить очередь запуска. Проверьте доступ к папкам.",
             )
             return
+        mode = (output_mode(self) if resume_urls is None else self._batch.get("output_mode", "both"))
+        self.log(f"Режим очереди — {OUTPUT_MODES[mode]}", "INFO")
         session_time = started.strftime('%Y-%m-%d %H:%M:%S')
         self.current_session_start = session_time
         self.current_history_session_file = None
@@ -504,7 +443,7 @@ class DownloadManagerMixin:
         if retry_audio_url is not None:
             self.log("▶ Повторяю создание MP3 из выбранного сохранённого видео.", "INFO")
         else:
-            self.log(f"🚀 Начало загрузки {len(urls)} видео", "INFO")
+            self.log(f"🚀 Начало обработки очереди из {len(urls)} ссылок", "INFO")
         proxy_url = "" if retry_audio_url is not None else self.get_proxy_url()
         self.record_problem(
             "Старт сессии скачивания",
@@ -512,11 +451,12 @@ class DownloadManagerMixin:
             {
                 "url_count": len(status_urls),
                 "urls": status_urls[:MAX_URLS_PER_SESSION],
-                "quality": "1080p",
+                "quality": "1080p" if mode != "audio" else "audio",
+                "output_mode": mode,
                 "audio_quality": session_setting(self, "audio_quality"),
                 "max_concurrent": self.max_concurrent,
-                "merge_audio": session_setting(self, "merge_audio"),
-                "download_subtitles": session_setting(self, "download_subtitles"),
+                "merge_audio": mode != "video" and session_setting(self, "merge_audio"),
+                "download_subtitles": mode != "audio" and session_setting(self, "download_subtitles"),
                 "proxy_enabled": bool(proxy_url),
                 "proxy_url_masked": self.mask_proxy_url(proxy_url),
                 "save_path": directory,
@@ -526,9 +466,10 @@ class DownloadManagerMixin:
             "running",
             {
                 "queued_url_count": len(status_urls),
-                "quality": "1080p",
+                "quality": "1080p" if mode != "audio" else "audio",
+                "output_mode": mode,
                 "max_concurrent": self.max_concurrent,
-                "merge_audio": session_setting(self, "merge_audio"),
+                "merge_audio": mode != "video" and session_setting(self, "merge_audio"),
                 "proxy_enabled": bool(proxy_url),
             },
         )
@@ -545,6 +486,7 @@ class DownloadManagerMixin:
                 )
             }
             self.download_settings_snapshot["save_path"] = directory
+            self.download_settings_snapshot["output_mode"] = mode
             self.download_settings_snapshot["skip_downloaded"] = self.skip_downloaded_enabled()
             if resume_urls is not None:
                 self.download_settings_snapshot.update(self._batch.get("audio_options", {}))
@@ -553,11 +495,15 @@ class DownloadManagerMixin:
                 )
                 # The recovery list already accounts for history and missing recorded outputs.
                 self.download_settings_snapshot["skip_downloaded"] = False
+            if mode == "video":
+                self.download_settings_snapshot["merge_audio"] = False
+            if mode == "audio":
+                self.download_settings_snapshot["download_subtitles"] = False
             dashboard = getattr(self, "_dashboard_session", None)
             if dashboard is not None:
                 dashboard.telemetry.configure(display_total if retry_audio_url is None else len(urls), self.download_settings_snapshot["merge_audio"],
                     self.download_settings_snapshot["split_hours"] > 0,
-                    retry=retry_audio_url is not None, directory=directory)
+                    retry=retry_audio_url is not None, directory=directory, mode=mode)
             if retry_audio_url is None:
                 thread = threading.Thread(target=self.download_manager, args=(urls,), daemon=True)
             else:
@@ -569,8 +515,8 @@ class DownloadManagerMixin:
             thread.start()
         except Exception as error:
             self._download_manager_thread = None
-            if resume_paused:
-                self._change_active_batch(status="paused")
+            if manual_resume:
+                self._change_active_batch(status=previous_status)
             # Do not leave the UI stuck in "downloading" state if session
             # preparation or worker startup fails before download_manager runs.
             self.download_outcome = "failed"

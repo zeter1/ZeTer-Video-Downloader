@@ -62,7 +62,6 @@ def finalize_lower_quality_candidate(
                 "target_height": VIDEO_TARGET_HEIGHT,
                 "max_height": VIDEO_MAX_HEIGHT,
             },
-            resolved=True,
         )
         return result
     except Exception as error:

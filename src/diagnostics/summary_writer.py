@@ -31,7 +31,7 @@ class DiagnosticsSummaryMixin:
                     "batch_id": batch_id,
                     "started_at": self.current_session_start,
                     "status": status,
-                    **{key: context[key] for key in (*count_keys, "elapsed_sec") if key in context},
+                    **{key: context[key] for key in (*count_keys, "elapsed_sec", "output_mode", "history_write_failed") if key in context},
                 }
         results = list(batches.values())
         totals = {
@@ -106,7 +106,7 @@ class DiagnosticsSummaryMixin:
                         incident_record = self.problem_incident_records.get(
                             incident_key, {}
                         )
-                        if incident_record.get("status") != terminal_incident_status:
+                        if incident_record.get("status") not in {"failed", "cancelled", "recovered"}:
                             self._append_incident_transition_locked(
                                 unresolved_entry,
                                 resolved=False,

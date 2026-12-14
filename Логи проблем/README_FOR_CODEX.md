@@ -27,6 +27,10 @@
 - `strategy_metrics`, `strategy_findings` и `recommended_next_checks` показывают
   неэффективные стратегии и подтверждённо успешные fallback даже при итоговом успехе.
 - В `yt_dlp_download_attempt` сетевые счётчики уже включают текущую попытку.
+  `download_growth_bytes` показывает прирост на диске, `useful_download_growth` определяет сброс счётчика.
+- `yt_dlp_strategy_skipped` и пропуск уже проверенного каталога не закрывают ошибку.
+  `yt_dlp_recovered_after_fallback` следует за подтверждением результата в этой очереди.
+  `output_mode` отличает видео со звуком и MP3 (`both`), только видео (`video`) и только MP3 (`audio`).
 - Для ошибок скачивания сначала смотрите `context.failure_analysis`: там stage, kind,
   likely_root_cause, format_profile и рекомендуемый следующий шаг.
 - `context.yt_dlp_diagnostic_landmarks` сохраняет важные строки отдельно от progress:

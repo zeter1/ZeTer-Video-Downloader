@@ -38,7 +38,7 @@ def exclude_downloaded_lower_formats(command, format_ids):
         return command
     result = list(command)
     index = result.index("-f") + 1
-    filters = "".join(f"[format_id!={format_id}]" for format_id in sorted(format_ids))
+    filters = "".join(f'[format_id!="{format_id}"]' for format_id in sorted(format_ids))
     result[index] = re.sub(r"\b(bestvideo\*?|best)(?=\[)",
                            lambda match: match.group(1) + filters, result[index])
     return result
@@ -83,7 +83,8 @@ def quality_catalog_miss(result):
     """Return whether selection alone failed and whether the miss can be reused."""
     output = f"{result.stdout or ''}\n{result.stderr or ''}"
     landmarks = getattr(result, "diagnostic_landmarks", ()) or ()
-    if "[DOWNLOAD_PLAN]" in output or any("[DOWNLOAD_PLAN]" in line for line in landmarks):
+    # --verbose echoes the literal "before_dl:[DOWNLOAD_PLAN]" command argument.
+    if any(line.lstrip().startswith("[DOWNLOAD_PLAN]") for line in (*output.splitlines(), *landmarks)):
         return False, False
     lines = [line.strip() for line in output.splitlines()]
     errors = [line for line in lines if line.startswith("ERROR:")]

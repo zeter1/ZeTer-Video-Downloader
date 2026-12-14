@@ -5,7 +5,7 @@ loading Tkinter, diagnostics, subprocess helpers, or feature logic.
 """
 
 MAX_LOG_LINES        = 1000
-APP_VERSION          = "6.30"
+APP_VERSION          = "6.31"
 SOURCE_LAUNCHER_NAME = "ZeTer Video Downloader .py"
 MAX_VIDEOS_PER_LIST  = 1000
 MAX_CONCURRENT_DL    = 2
@@ -87,6 +87,7 @@ SOURCE_CODE_FILES = (
     'src/downloads/history.py',
     'src/downloads/link_sessions.py',
     'src/downloads/manager.py',
+    'src/downloads/pipeline.py',
     'src/downloads/media_probe.py',
     'src/downloads/media_validation.py',
     'src/downloads/mp4_output.py',
@@ -159,10 +160,10 @@ PROBLEMATIC_DOWNLOAD_ZERO_SPEED_SKIP_SEC = 5 * 60
 # Важно: при проблемах с googlevideo.com длинные retry внутри одной попытки
 # держали видео по 2-3 минуты до перехода к следующей стратегии.
 # Лучше быстрее переключать стратегию, чем долго долбить один и тот же CDN-хост.
-YT_DLP_RETRIES = 3
-YT_DLP_FRAGMENT_RETRIES = 3
-YT_DLP_EXTRACTOR_RETRIES = 2
-YT_DLP_SOCKET_TIMEOUT = 30
+YT_DLP_RETRIES = 1
+YT_DLP_FRAGMENT_RETRIES = 2
+YT_DLP_EXTRACTOR_RETRIES = 1
+YT_DLP_SOCKET_TIMEOUT = 20
 # Медленный fallback для случаев, когда googlevideo.com не заблокирован полностью,
 # а отдаёт данные с очень большой задержкой. Обычные стратегии остаются быстрыми,
 # а эта включается только ближе к концу перебора.
@@ -170,7 +171,7 @@ YT_DLP_SLOW_SOCKET_TIMEOUT = 90
 YT_DLP_SLOW_RETRIES = 2
 YT_DLP_SLOW_FRAGMENT_RETRIES = 2
 DEFAULT_PROXY_EXAMPLE = "socks5://127.0.0.1:1080"
-YT_DLP_NETWORK_RETRY_PAUSE_SEC = 2
+YT_DLP_NETWORK_RETRY_PAUSE_SEC = 1
 YT_DLP_SLOW_NETWORK_FAILURE_SEC = 90
 # Один долгий сетевой сбой ещё может восстановиться через progressive fallback.
 # После двух медленных либо трёх любых сетевых сбоев по одному ролику дальнейший

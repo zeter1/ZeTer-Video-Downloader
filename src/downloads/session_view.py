@@ -51,6 +51,11 @@ class DownloadSessionView:
             self._operation = (title, detail, pct, speed, url, duration)
             self.telemetry.sample(seconds, speed)
 
+    def finish_operation(self):
+        with self._lock:
+            self._operation = None
+            self.telemetry.clear_operation()
+
     def operation_snapshot(self):
         with self._lock:
             return self._operation[:5] if self._operation is not None else None
@@ -66,25 +71,39 @@ class DownloadSessionView:
                     self._audio_paths.pop(url, None)
                     self._audio_errors.pop(url, None)
                     self.telemetry.forget(url)
-                self._video_paths[url] = key
+                if status != "audio_source":
+                    self._video_paths[url] = key
+                    title = key.stem
                 self._video_urls[key] = url
-                title = key.stem
             self._rows[url] = (status, title)
             self.telemetry.event(url, ROW_EVENTS.get(status, status))
             if path is not None and status in {"video","audio"}:
                 self.telemetry.source(url, path, "MP4")
             self.telemetry.download_done(status, url)
 
+    def ready_mp3(self, url, path):
+        with self._lock:
+            self._run_urls.add(url)
+            self._rows[url] = "mp3", Path(path).stem
+            self._audio_paths[url] = Path(path)
+            self.telemetry.source(url, path, "MP3")
+            self.telemetry.event(url, ROW_EVENTS["mp3"])
+
     def audio(self, video, status, audio_path=None, *, reason=""):
         with self._lock:
             url = self._video_urls.get(Path(video))
             if url is not None:
+                if getattr(self.telemetry, "mode", None) == "audio" and status != "audio":
+                    self._video_urls.pop(Path(video), None)
+                    if status == "done":
+                        status = "mp3"
+                        self._rows[url] = status, Path(audio_path).stem
                 self._rows[url] = status, self._rows[url][1]
                 self.telemetry.event(url, ROW_EVENTS.get(status, status))
                 if audio_path is not None:
                     self._audio_paths[url] = Path(audio_path)
                     self.telemetry.source(url, audio_path, "MP3")
-                if status == "done":
+                if status in {"done", "mp3"}:
                     self._audio_errors.pop(url, None)
                 elif reason:
                     self._audio_errors[url] = reason
@@ -128,11 +147,11 @@ class DownloadSessionView:
         with self._lock:
             for url in self._run_urls:
                 status, title = self._rows[url]
-                if status in {"waiting", "starting", "downloading", "checking", "audio"}:
+                if status in {"waiting", "starting", "downloading", "checking", "audio", "audio_source"}:
                     self._rows[url] = (unfinished, title)
             statuses = [self._rows[url][0] for url in self._run_urls]
             self._result = (
-                sum(status in {"video", "done"} for status in statuses),
+                sum(status in {"video", "done", "mp3"} for status in statuses),
                 sum(status in {"failed", "audio_error", "audio_missing", "problematic", "unfinished", "invalid"}
                     for status in statuses),
             )
@@ -143,6 +162,10 @@ class DownloadSessionView:
     def snapshot(self):
         with self._lock:
             return self._phase, tuple(self._rows.items())
+
+    def result_total(self):
+        with self._lock:
+            return len(self._run_urls)
 
     def result(self):
         with self._lock:

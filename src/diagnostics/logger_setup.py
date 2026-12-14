@@ -7,6 +7,7 @@ from pathlib import Path
 from logging.handlers import RotatingFileHandler
 import json
 import logging
+import threading
 
 from src.core.constants import DEBUG_LOG_BACKUP_COUNT, DEBUG_LOG_MAX_BYTES
 
@@ -27,7 +28,7 @@ class DiagnosticsLoggerMixin:
     def should_write_problem_logs(self) -> bool:
         """Единая проверка: можно ли сейчас писать в папку «Логи проблем»."""
         try:
-            var = getattr(self, "write_problem_logs", None)
+            var = getattr(self, "write_problem_logs", None) if threading.current_thread() is threading.main_thread() else None
             if var is not None and hasattr(var, "get"):
                 return bool(var.get())
         except Exception:

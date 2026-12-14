@@ -4,12 +4,14 @@
 """
 
 from typing import Optional
+from pathlib import Path
 import hashlib
 import urllib.request
 import urllib.parse
 
-from src.core.session_settings import session_setting
+from src.core.session_settings import output_mode, session_setting
 from src.downloads.urls import download_url_issue
+from src.downloads.queue_state import STARTED_QUEUES_FOLDER, read_batch, restore_media_receipt
 
 
 class DownloadHistoryMixin:
@@ -27,6 +29,34 @@ class DownloadHistoryMixin:
     def load_download_log(self) -> None:
         """Read recent history, including files that could not be moved yet."""
         cutoff = self.retention_cutoff()
+        archive = getattr(self, "download_archive_dir", None)
+        if archive is not None:
+            try:
+                queues = sorted((archive / STARTED_QUEUES_FOLDER).glob("queue_*.json"), reverse=True)
+            except OSError as error:
+                self.file_logger.warning("Cannot list download queues: %s", type(error).__name__)
+                queues = []
+            for path in queues[:128]:
+                try:
+                    if not self.is_recent_log_file(path, cutoff) or path.stat().st_size > 2 * 1024 * 1024:
+                        continue
+                    batch = read_batch(path)
+                    # A receipt is prepared before rename. Only published files count.
+                    directory = Path(batch["directory"])
+                    audio = directory / "Аудио"
+                    completed = set(batch["downloaded"])
+                    for url, receipt in batch.get("audio_only_files", {}).items():
+                        if restore_media_receipt(audio, receipt):
+                            self.remember_mode_result(url, "audio")
+                    for url, video in batch.get("video_files", {}).items():
+                        if (batch.get("output_mode") == "video" and url in completed
+                                and restore_media_receipt(directory / "Видео", video)):
+                            self.remember_mode_result(url, "video")
+                        receipt = batch.get("audio_files", {}).get(video[0])
+                        if receipt and restore_media_receipt(audio, receipt):
+                            self.remember_mode_result(url, "audio")
+                except (OSError, ValueError) as error:
+                    self.file_logger.warning("Cannot read download queue: %s", type(error).__name__)
         for path in self._download_history_files(machine_log=True):
             try:
                 if not self.is_recent_log_file(path, cutoff):
@@ -115,11 +145,23 @@ class DownloadHistoryMixin:
             return history_written
 
 
+    def remember_mode_result(self, url, mode):
+        normalized = self.normalize_url_for_history(url)
+        key = hashlib.sha256(f"{mode}:{normalized}".encode()).hexdigest()
+        vars(self).setdefault("_mode_history", set()).add(key)
+
     def is_url_downloaded(self, url: str) -> bool:
         if not url:
             return False
         normalized_url = self.normalize_url_for_history(url)
         url_hash = hashlib.md5(normalized_url.encode()).hexdigest()
+        mode = output_mode(self)
+        if mode != "both":
+            key = hashlib.sha256(f"{mode}:{normalized_url}".encode()).hexdigest()
+            if key in getattr(self, "_mode_history", set()):
+                return True
+            if mode == "audio":
+                return False
         if url_hash in self.downloaded_url_hashes:
             return True
         # Совместимость со старыми hash, где считали прямо от введённой строки.
@@ -151,7 +193,7 @@ class DownloadHistoryMixin:
             return False
 
 
-    def run_yt_dlp_with_download_slot(self, url: str) -> Optional[str]:
+    def run_yt_dlp_with_download_slot(self, url: str) -> Optional[str | tuple[str, str]]:
         # Раньше здесь был глобальный Lock на YouTube: даже если в настройках стояло
         # 2-3 потока, реально качался только 1 ролик, а остальные висели на строке
         # «Жду свободный слот YouTube». Это делало большие очереди очень медленными.

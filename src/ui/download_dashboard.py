@@ -10,6 +10,7 @@ import re
 import tkinter as tk
 
 from src.core.constants import MAX_URLS_PER_SESSION
+from src.core.session_settings import output_mode
 from src.downloads.queue_state import read_archived_video_entries
 from src.downloads.session_view import DOWNLOAD_PHASE
 from src.downloads.urls import download_url_issue
@@ -36,16 +37,17 @@ def queue_file_available(path):
 STATUS = {
     "waiting": "Ожидает", "starting": "Подготовка", "downloading": "Скачивание",
     "checking": "Проверка видео", "video": "Видео готово", "audio": "Создание MP3", "done": "MP4 и MP3 готовы",
+    "mp3": "MP3 готов", "audio_source": "Звук скачан",
     "skipped": "Уже скачано", "failed": "Не скачалось", "audio_error": "Ошибка MP3",
     "audio_missing": "Нет аудиодорожки",
     "problematic": "Пропущено", "cancelled": "Остановлено", "unfinished": "Не завершено",
     "invalid": "Ссылка не подходит",
 }
-READY = {"video", "done", "skipped"}
+READY = {"video", "done", "mp3", "skipped"}
 AUDIO_ERRORS = {"audio_error", "audio_missing"}
 ERRORS = {"failed", "problematic", "unfinished", "invalid"} | AUDIO_ERRORS
 RETRY = {"failed", "problematic", "cancelled", "unfinished"}
-ACTIVE = {"starting", "downloading", "checking", "audio"}
+ACTIVE = {"starting", "downloading", "checking", "audio_source", "audio"}
 FILTERS = (
     ("Все", set(STATUS)),
     ("К обработке", {"waiting", "cancelled"}),
@@ -316,7 +318,7 @@ class DownloadDashboardMixin:
     def _dashboard_draft_rows(self, session):
         content = self.url_text.get("1.0", "end-1c")
         skip_downloaded = self.skip_downloaded_enabled()
-        key = (content, skip_downloaded, session)
+        key = (content, skip_downloaded, session, output_mode(self))
         if self._dashboard_draft is None or self._dashboard_draft[0] != key:
             entries = []
             seen = set()
@@ -354,8 +356,26 @@ class DownloadDashboardMixin:
         self._draw_processing_metrics(processing)
         if processing is not None:
             self.main_progress["maximum"] = 100
-            self.main_progress["value"] = processing["percent"]
-            self.progress_percent.configure(text=f"{processing['percent']}%" if processing["outcome"]=="completed" else f"≈{processing['percent']}%")
+            outcome = processing["outcome"]
+            result = session.result() if outcome else None
+            title = "Общий прогресс по этапам (оценка)"
+            value = processing["percent"]
+            label = f"{value}%" if outcome else f"≈{value}%"
+            if outcome in {"failed", "cancelled"}:
+                title = "Готово по ссылкам"
+                if result and session.result_total():
+                    ready, _ = result
+                    total = session.result_total()
+                    value = 100 * ready / total
+                    label = f"{ready} из {total}"
+                else:
+                    title, label, value = "Очередь", "Остановлено" if outcome == "cancelled" else "Ошибка", 0
+            elif outcome == "completed":
+                title = "Обработка завершена"
+            if hasattr(self, "progress_heading"):
+                self.progress_heading.configure(text=title)
+            self.main_progress["value"] = value
+            self.progress_percent.configure(text=label)
         elif working or session is not None:
             current, total = self.completed_files.value(), self.total_files.value()
             self.main_progress["value"] = current
@@ -363,7 +383,11 @@ class DownloadDashboardMixin:
         if working and phase == DOWNLOAD_PHASE:
             current, total = self.completed_files.value(), self.total_files.value()
             if total:
-                phase += f"   ·   Видео обработано: {current} из {total}"
+                if getattr(session.telemetry, "mode", None) == "audio":
+                    phase = "Скачивание звука"
+                    phase += f"   ·   Обработано ссылок: {current} из {total}"
+                else:
+                    phase += f"   ·   Видео обработано: {current} из {total}"
 
         if self._dashboard_title_results is not None:
             try:

@@ -10,7 +10,7 @@ import time
 import traceback
 
 from src.core.constants import DOWNLOAD_TIMEOUT_SEC, YT_DLP_NETWORK_RETRY_PAUSE_SEC
-from src.core.download_temp import plain_download_path, download_workspace_sizes, download_workspace_progress
+from src.core.download_temp import plain_download_path, download_workspace_sizes
 from src.core.errors import CommandCancelledError, ProblematicDownloadSkipped
 from src.downloads.youtube_attempt import build_attempt_context, log_first_attempt, prepare_download_setup
 from src.downloads.youtube_command import build_ytdlp_download_command
@@ -18,7 +18,7 @@ from src.downloads.youtube_failure_reporting import report_failed_attempt
 from src.downloads.youtube_finalize import (
     finalize_lower_quality_candidate, record_all_strategies_failed,
 )
-from src.downloads.youtube_success import discard_quality_candidate, handle_successful_attempt
+from src.downloads.youtube_success import discard_quality_candidate, handle_successful_attempt, find_completed_attempt_output
 from src.downloads.youtube_recovery import (
     handle_postprocessing_failure, record_orchestration_exception,
 )
@@ -27,7 +27,9 @@ from src.downloads.youtube_retry import (
 )
 from src.downloads.youtube_strategy_catalog import build_ytdlp_strategy_plan
 from src.downloads.youtube_resume import recover_completed_video, prefer_saved_strategy, remember_strategy
-from src.downloads.youtube_queue_policy import RetryBudget, auth_scope, queue_capabilities
+from src.downloads.youtube_queue_policy import (
+    RetryBudget, auth_scope, deferred_strategy_order, queue_capabilities, transfer_growth,
+)
 from src.downloads.youtube_candidate_formats import (
     exclude_downloaded_lower_formats, quality_catalog_miss, quality_catalog_scope,
     require_better_video, selection_scope,
@@ -35,7 +37,7 @@ from src.downloads.youtube_candidate_formats import (
 
 
 class YouTubeDownloaderMixin:
-    def method_yt_dlp(self, url: str) -> Optional[str]:
+    def method_yt_dlp(self, url: str) -> Optional[str | tuple[str, str]]:
         setup = prepare_download_setup(self, url)
         video_dir = setup.video_dir
         quality = setup.quality
@@ -46,9 +48,11 @@ class YouTubeDownloaderMixin:
         proxy_args = setup.proxy_args
         proxy_enabled = setup.proxy_enabled
         proxy_url_masked = setup.proxy_url_masked
-        recovered, path = recover_completed_video(self, download_temp_dir, video_dir, url, expected_video_id)
-        if recovered:
-            return path
+        audio_only = quality == "audio"
+        if not audio_only:
+            recovered, path = recover_completed_video(self, download_temp_dir, video_dir, url, expected_video_id)
+            if recovered:
+                return path
         video_path = None
         best_lower_candidate_path: Optional[str] = None
         best_lower_candidate_height = -1
@@ -60,6 +64,10 @@ class YouTubeDownloaderMixin:
         strategies, default_network_args, fast_fragments = build_ytdlp_strategy_plan(
             self, url, quality
         )
+        capabilities = queue_capabilities(self)
+        deferred = capabilities.deferred(url)
+        if deferred:
+            strategies = deferred_strategy_order(strategies)
         strategies = prefer_saved_strategy(download_temp_dir, strategies)
         success_video = False
         last_error    = None
@@ -67,9 +75,10 @@ class YouTubeDownloaderMixin:
         network_failure_count = 0
         slow_network_failure_count = 0
         attempt_summaries: List[Dict] = []
-        capabilities = queue_capabilities(self)
         auth_rejected_scopes = set()
-        retry_budget = RetryBudget()
+        retry_budget = RetryBudget(deferred=deferred)
+        tried_any = False
+        prefer_any = False
         downloaded_lower_formats = {}
         catalog_misses = {}
         for attempt, strategy in enumerate(strategies, 1):
@@ -94,8 +103,9 @@ class YouTubeDownloaderMixin:
                     "Пропущена стратегия с уже подтверждённым ограничением",
                     "INFO", "yt_dlp_strategy_skipped",
                     {"url": url, "strategy": strategy["name"], "reason": skip_reason},
-                    resolved=True,
                 )
+                continue
+            if prefer_any and not (strategy.get("progressive_format") or strategy.get("fallback_format")):
                 continue
             if force_progressive_fallback and not strategy.get('progressive_format'):
                 continue
@@ -132,7 +142,6 @@ class YouTubeDownloaderMixin:
                     "Пропущён повторный запрос к уже проверенному каталогу", "INFO",
                     "yt_dlp_quality_catalog_reused",
                     {"url": url, "strategy": strategy["name"], "saved_height": verified_reserve_height},
-                    resolved=True,
                 )
                 continue
             if verified_reserve_height is None:
@@ -163,6 +172,8 @@ class YouTubeDownloaderMixin:
                     proxy_enabled=proxy_enabled, proxy_url_masked=proxy_url_masked,
                     ejs_args=ejs_args,
                 )
+                tried_any |= bool(strategy.get("fallback_format"))
+                prefer_any = False
                 remember_strategy(download_temp_dir, strategy)
                 res_v = self.run_command(
                     cmd_v, DOWNLOAD_TIMEOUT_SEC, "yt_dlp_download", attempt_context
@@ -174,6 +185,15 @@ class YouTubeDownloaderMixin:
                     break
 
                 if res_v.returncode == 0:
+                    if audio_only:
+                        source = find_completed_attempt_output(
+                            self, res_v, url, download_temp_dir, video_files_before, expected_video_id, audio=True)
+                        if source:
+                            return source, next((line.removeprefix("[ZVD_DURATION] ").strip() for line in (res_v.stdout or "").splitlines()
+                                                if line.startswith("[ZVD_DURATION] ")), "")
+                        self.record_problem("Не удалось подтвердить путь загруженной аудиодорожки",
+                                            "ERROR", "audio_download_path_missing", {"url": url})
+                        return None
                     decision = handle_successful_attempt(
                         self, result=res_v, url=url, attempt=attempt, strategy=strategy,
                         command=cmd_v, download_temp_dir=download_temp_dir,
@@ -215,11 +235,10 @@ class YouTubeDownloaderMixin:
                                 "yt_dlp_quality_catalog_no_upgrade",
                                 {"url": url, "strategy": strategy["name"],
                                  "saved_height": verified_reserve_height},
-                                resolved=True,
                             )
                             continue
-                    progressed = download_workspace_progress(
-                        sizes_before, download_workspace_sizes(download_temp_dir))
+                    gained, progressed = transfer_growth(
+                        sizes_before, download_workspace_sizes(download_temp_dir), attempt_elapsed)
                     failure = report_failed_attempt(
                         self, url=url, attempt=attempt, strategy=strategy, command=cmd_v,
                         result=res_v, elapsed_sec=attempt_elapsed,
@@ -229,7 +248,7 @@ class YouTubeDownloaderMixin:
                         slow_network_failure_count=slow_network_failure_count,
                         attempt_summaries=attempt_summaries, strategy_count=len(strategies),
                         download_temp_dir=download_temp_dir, expected_video_id=expected_video_id,
-                        progressed=progressed,
+                        progressed=progressed, gained_bytes=gained,
                     )
                     last_error = failure.last_error
                     stderr_lower = failure.error_lower
@@ -240,6 +259,8 @@ class YouTubeDownloaderMixin:
                     retry_budget.failed(attempt_elapsed, network=is_network_error, progressed=progressed)
                     if is_network_error:
                         had_network_failure = True
+                        if not progressed:
+                            capabilities.network_stalled()
                     capabilities.observe(
                         strategy, url, last_error,
                         confirmed_catalog_miss=confirmed_catalog_miss and not lower_format_ids,
@@ -281,7 +302,7 @@ class YouTubeDownloaderMixin:
                         )
                         break
 
-                    if "gvs po token" in stderr_lower or "po token" in stderr_lower:
+                    if not is_network_error and "po token" in stderr_lower:
                         if attempt < len(strategies):
                             self.log(
                                 "⚠️ YouTube GVS PO Token warning: это проблема конкретного клиента/формата, "
@@ -327,6 +348,10 @@ class YouTubeDownloaderMixin:
                             )
                         )
                         if too_many_network_failures:
+                            if not tried_any and not skip_risky_any_formats and not strategy.get("progressive_format"):
+                                prefer_any = True
+                                self.log("🌐 Проверяю другие протоколы с тем же приоритетом 1080p", "INFO")
+                                continue
                             if not strategy.get('progressive_format'):
                                 force_progressive_fallback = True
                                 self.log(
@@ -400,8 +425,17 @@ class YouTubeDownloaderMixin:
             except subprocess.TimeoutExpired as error:
                 # run_command уже остановил процесс и записал подробности в Логи проблем.
                 had_network_failure = True
-                retry_budget.failed(time.monotonic() - attempt_started, network=True,
-                                    progressed=download_workspace_progress(sizes_before, download_workspace_sizes(download_temp_dir)))
+                elapsed = time.monotonic() - attempt_started
+                _, progressed = transfer_growth(sizes_before, download_workspace_sizes(download_temp_dir), elapsed)
+                retry_budget.failed(elapsed, network=True, progressed=progressed)
+                if not progressed:
+                    capabilities.network_stalled()
+                    network_failure_count += 1
+                    if network_failure_count >= 2:
+                        if tried_any or skip_risky_any_formats:
+                            force_progressive_fallback = True
+                        else:
+                            prefer_any = True
                 reason = getattr(error, "reason", "command_timeout")
                 last_error = f"{reason}: {error.timeout} sec"
                 attempt_summaries.append({
