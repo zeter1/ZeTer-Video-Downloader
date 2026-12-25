@@ -209,8 +209,8 @@ jobs:
           tag="build-$short_sha"
           title="ZeTer Video Downloader — Windows-сборка $short_sha"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file RELEASE_NOTES_RU.md
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file RELEASE_NOTES_RU.md --prerelease=false --latest
             gh release upload "$tag" release/ZeTer-Video-Downloader.exe release/ZeTer-Video-Downloader.sha256.txt --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" release/ZeTer-Video-Downloader.exe release/ZeTer-Video-Downloader.sha256.txt               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$title"               --notes-file RELEASE_NOTES_RU.md --prerelease
+            gh release create "$tag" release/ZeTer-Video-Downloader.exe release/ZeTer-Video-Downloader.sha256.txt               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$title"               --notes-file RELEASE_NOTES_RU.md --latest
           fi

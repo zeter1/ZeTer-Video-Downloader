@@ -5,14 +5,19 @@ import os
 import shutil
 import subprocess
 import tempfile
+from contextlib import ExitStack
 
 from src.core.constants import SPLIT_TIMEOUT_SEC
 from src.core.errors import CommandCancelledError
 from src.core.session_settings import session_setting
+from src.core.download_temp import plain_download_path
+from src.app.profile_lock import hold_download_profile
+from src.audio.long_audio import audio_job_timeout, part_input as _part_input, checkpoint_key, encode_checkpointed, cleanup_checkpoint
 
 
 _MAX_SIMULTANEOUS_ENCODERS = 16
 _WINDOWS_MAX_COMMAND_UNITS = 32767
+_LONG_AUDIO_SECONDS = 2 * 3600
 
 
 class DirectSplitFailed(RuntimeError):
@@ -34,7 +39,8 @@ def _split_command(source, parts, boundaries, quality_args, *, concat=False):
 
 class AudioSplitMixin:
     def split_audio_file(self, temp_file: Path, split_dir: Path,
-                         folder_name: str, hours: int, *, audio_files=None, concat_samples=None) -> None:
+                         folder_name: str, hours: int, *, audio_files=None, concat_samples=None,
+                         concat_track_samples=None) -> None:
         seconds = float(hours) * 3600
         if not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("Интервал разбиения должен быть положительным")
@@ -62,12 +68,45 @@ class AudioSplitMixin:
         last_cut = source_samples - max(1, round(sample_rate / 10))
         boundaries = [0, *range(interval_samples, last_cut + 1, interval_samples), source_samples]
         split_dir.mkdir(parents=True, exist_ok=True)
-        work_dir = Path(tempfile.mkdtemp(prefix=".split_", dir=split_dir))
+        checkpoint = (direct and concat_track_samples is not None and audio_files is not None
+                      and source_samples / sample_rate >= _LONG_AUDIO_SECONDS)
+        key = None
+        if checkpoint:
+            if (len(audio_files) != len(concat_track_samples)
+                    or any(n <= 0 for n in concat_track_samples)
+                    or sum(concat_track_samples) != source_samples):
+                raise ValueError("Invalid concat sample plan")
+            key = checkpoint_key(audio_files, concat_track_samples, boundaries,
+                                 session_setting(self, "audio_quality"), folder_name)
+            work_dir = split_dir / (".split_resume_" + key)
+        else:
+            work_dir = Path(tempfile.mkdtemp(prefix=".split_", dir=split_dir))
+        locks = ExitStack()
         parts = [work_dir / f"part_{i:03d}.mp3" for i in range(len(boundaries) - 1)]
         succeeded = False
         if ledger is not None:
             ledger.set_total("split", len(parts))
         try:
+            if checkpoint:
+                # The lock is outside the checkpoint directory: successful
+                # cleanup cannot invalidate a lock held by another process.
+                if not plain_download_path(split_dir, directory=True):
+                    raise OSError("Unsafe split directory")
+                lock_file = split_dir / ".download_profile.lock"
+                if (lock_file.exists() or lock_file.is_symlink()) and not plain_download_path(lock_file):
+                    raise OSError("Unsafe audio lock file")
+                locks.enter_context(hold_download_profile(split_dir))
+                owner = work_dir / ".zvd-audio-checkpoint"
+                try:
+                    work_dir.mkdir()
+                except FileExistsError:
+                    if (not plain_download_path(work_dir, directory=True)
+                            or not plain_download_path(owner)
+                            or owner.read_bytes() != key.encode("ascii")):
+                        raise OSError("Unrecognized checkpoint directory")
+                else:
+                    with owner.open("xb") as marker:
+                        marker.write(key.encode("ascii"))
             if self.cancel_flag.is_set():
                 raise CommandCancelledError("Разбиение отменено перед сохранением")
             if len(parts) == 1 and not direct:
@@ -80,7 +119,11 @@ class AudioSplitMixin:
                 quality = session_setting(self, "audio_quality")
                 quality_args = ["-q:a", "0"] if quality == "VBR-0 (лучшее)" else ["-b:a", quality]
                 context = {"temp_file": str(temp_file), "split_dir": str(work_dir), "hours": hours, "direct_concat": direct}
-                offset = 0
+                if checkpoint:
+                    encode_checkpointed(self, work_dir, audio_files, concat_track_samples, boundaries,
+                                        parts, quality_args, context, dashboard, ledger, _split_command,
+                                        SPLIT_TIMEOUT_SEC, DirectSplitFailed)
+                offset = len(parts) if checkpoint else 0
                 while offset < len(parts):
                     if self.cancel_flag.is_set():
                         raise CommandCancelledError("Разбиение отменено")
@@ -99,7 +142,11 @@ class AudioSplitMixin:
                         dashboard.operation("Объединение и разбивка MP3" if direct else "Разбивка аудио на части",
                                             f"Части {offset + 1}–{stop} из {len(parts)} · "
                                             f"готово: {offset}")
-                    result = self.run_command(cmd, SPLIT_TIMEOUT_SEC, "split_audio_file", context)
+                    work_seconds = source_samples / sample_rate
+                    result = self.run_command(cmd, audio_job_timeout(work_seconds, SPLIT_TIMEOUT_SEC),
+                                              "split_audio_file", {**context, "audio_work_sec": work_seconds,
+                                                                  "progress_paths": [str(p) for p in parts[offset:stop]],
+                                                                  "audio_leadin_sec": boundaries[offset] / sample_rate})
                     if result.returncode != 0 or (result.stderr or "").strip():
                         raise invalid(f"Ошибка FFmpeg при разбиении: {(result.stderr or '')[-500:]}")
                     offset = stop
@@ -129,6 +176,9 @@ class AudioSplitMixin:
                 raise CommandCancelledError("Разбиение отменено перед сохранением")
             if dashboard is not None:
                 dashboard.operation("Сохранение частей MP3", f"Всего частей: {len(parts)}")
+            if checkpoint and key != checkpoint_key(audio_files, concat_track_samples, boundaries,
+                                                    session_setting(self, "audio_quality"), folder_name):
+                raise OSError("Audio inputs changed during processing")
             with self.file_lock:
                 targets = [self.make_unique_media_path(split_dir / f"{folder_name}_Часть_{i:03d}.mp3")
                            for i in range(1, len(parts) + 1)]
@@ -159,7 +209,14 @@ class AudioSplitMixin:
             succeeded = True
             self.log(f"✅ Создано {len(parts)} частей", "SUCCESS")
         finally:
-            if succeeded:
-                shutil.rmtree(work_dir, ignore_errors=True)
-            else:
-                self.log(f"📁 Незавершённые части MP3 сохранены: {work_dir}", "WARNING")
+            try:
+                if succeeded:
+                    if checkpoint:
+                        # Preserve unrelated files even inside a checkpoint.
+                        cleanup_checkpoint(work_dir, key)
+                    else:
+                        shutil.rmtree(work_dir, ignore_errors=True)
+                else:
+                    self.log(f"📁 Незавершённые части MP3 сохранены: {work_dir}", "WARNING")
+            finally:
+                locks.close()

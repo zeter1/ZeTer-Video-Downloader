@@ -5,7 +5,7 @@ loading Tkinter, diagnostics, subprocess helpers, or feature logic.
 """
 
 MAX_LOG_LINES        = 1000
-APP_VERSION          = "6.31"
+APP_VERSION          = "6.32"
 SOURCE_LAUNCHER_NAME = "ZeTer Video Downloader .py"
 MAX_VIDEOS_PER_LIST  = 1000
 MAX_CONCURRENT_DL    = 2

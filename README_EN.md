@@ -11,7 +11,7 @@ The application combines downloading, media processing, URL queue management, ou
 
 **[📥 Download for Windows](https://github.com/zeter1/ZeTer-Video-Downloader/releases)** · **[📖 Changelog](CHANGELOG.md)** · **[🐞 Report a bug](https://github.com/zeter1/ZeTer-Video-Downloader/issues/new/choose)**
 
-> **Please note:** published Windows builds are currently marked **Prerelease** and are not commercially code-signed. Website compatibility depends on the site's policies, network access and yt-dlp support.
+> **Please note:** new verified Windows builds are published as stable releases and are not commercially code-signed. Website compatibility depends on the site's policies, network access and yt-dlp support.
 
 ## Contents
 
@@ -32,7 +32,7 @@ The application combines downloading, media processing, URL queue management, ou
 
 **Available build:** Windows x64, a standalone `ZeTer-Video-Downloader.exe` (no installer).
 
-1. Open **[GitHub Releases](https://github.com/zeter1/ZeTer-Video-Downloader/releases)**. Since releases are marked *Prerelease*, choose the latest published build from the release list instead of relying on GitHub's `/releases/latest` endpoint.
+1. Open **[GitHub Releases](https://github.com/zeter1/ZeTer-Video-Downloader/releases)**. Choose the latest stable release marked Latest.
 2. Expand **Assets** and download `ZeTer-Video-Downloader.exe`. The companion `ZeTer-Video-Downloader.sha256.txt` is only needed if you want to verify the checksum yourself.
 3. Place the EXE in a **writable folder**, for example `Documents\ZeTer-Video-Downloader`, and run it. Avoid `Program Files`: the app stores its settings and logs next to the executable.
 4. Paste one URL per line, choose a destination folder and click **«▶ Скачать все»** (*Download all*).

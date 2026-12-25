@@ -15,7 +15,7 @@ import time
 from src.core.constants import YT_DLP_HEARTBEAT_INTERVAL_SEC, YT_DLP_INACTIVITY_TIMEOUT_SEC, YT_DLP_PROGRESS_MIN_PERCENT_DELTA, YT_DLP_PROGRESS_STALL_TIMEOUT_SEC, YT_DLP_RUNTIME_MAX_CAPTURED_LINES, YT_DLP_ZERO_SPEED_STALL_TIMEOUT_SEC
 from src.core.errors import CommandCancelledError, CommandTimeoutError, ProblematicDownloadSkipped
 from src.core.windows_child_job import close_owned_process_job, launch_owned_process
-from src.core.ffmpeg_progress import AudioProgress
+from src.core.ffmpeg_progress import AudioProgress, AudioProgressWatchdog, output_bytes
 from src.downloads.youtube_retry import is_terminal_failure_line
 from src.downloads.youtube_resume import resume_plan_changed
 
@@ -412,8 +412,12 @@ class SubprocessRunnerMixin:
         stdout = ""
         stderr = ""
         dashboard = getattr(self, "_dashboard_session", None)
-        progress = (AudioProgress(dashboard) if dashboard is not None and operation in
-                    {"convert_video_to_audio", "merge_audio_files"} else None)
+        audio_context = context or {}
+        monitor_audio = operation in {"merge_audio_files", "split_audio_file"} and "audio_work_sec" in audio_context
+        progress = (AudioProgress(dashboard) if monitor_audio or (dashboard is not None and operation in
+                    {"convert_video_to_audio", "merge_audio_files", "split_audio_file"}) else None)
+        watchdog = (AudioProgressWatchdog(time.monotonic(), leadin_seconds=audio_context.get("audio_leadin_sec", 0))
+                    if monitor_audio else None)
         try:
             actual_command = progress.command(command) if progress is not None else command
             proc = launch_owned_process(
@@ -439,8 +443,9 @@ class SubprocessRunnerMixin:
                         progress.poll()
                     return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
                 except subprocess.TimeoutExpired:
-                    if progress is not None:
-                        progress.poll()
+                    seconds = progress.poll() if progress is not None else None
+                    stalled = (watchdog is not None and watchdog.stalled(
+                        time.monotonic(), seconds, output_bytes(audio_context.get("progress_paths", []))))
                     now = time.time()
                     if operation == "yt_dlp_download" and now - last_heartbeat >= 60:
                         elapsed = int(now - started)
@@ -451,15 +456,20 @@ class SubprocessRunnerMixin:
                             "INFO"
                         )
                         last_heartbeat = now
-                    if now - started >= timeout:
+                    if stalled or now - started >= timeout:
                         self.terminate_process(proc)
                         try:
                             stdout, stderr = proc.communicate(timeout=5)
                         except Exception:
                             stdout, stderr = "", ""
-                        err = subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
+                        limit = watchdog.effective_limit if stalled else timeout
+                        reason = "audio_progress_stalled" if stalled else "deadline"
+                        err = (CommandTimeoutError(command, limit, reason=reason, output=stdout, stderr=stderr)
+                               if monitor_audio else subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr))
+                        message = (f"Тайм-аут команды: {limit} сек. ({reason})" if monitor_audio
+                                   else f"Тайм-аут команды после {timeout} сек.")
                         self.record_problem(
-                            f"Тайм-аут команды после {timeout} сек.",
+                            message,
                             "ERROR", operation, context, err,
                             command, stdout, stderr
                         )

@@ -9,7 +9,7 @@ import traceback
 
 from src.core.constants import AUDIO_DURATION_TOLERANCE_SEC, MAX_SPLIT_HOURS, MERGE_TIMEOUT_SEC
 from src.core.errors import CommandCancelledError
-from src.audio.split import DirectSplitFailed
+from src.audio.split import DirectSplitFailed, audio_job_timeout
 from src.core.session_settings import session_setting
 import tempfile
 import math
@@ -17,7 +17,7 @@ import math
 
 def _concat_samples(app, paths):
     """Only join homogeneous 48 kHz stereo MP3s. Count decoded samples without encoder padding."""
-    total = 0
+    counts = []
     for name in paths:
         if app.cancel_flag.is_set():
             raise CommandCancelledError("Объединение отменено")
@@ -32,8 +32,8 @@ def _concat_samples(app, paths):
         duration = app.get_decoded_audio_duration(path)
         if not duration or not math.isfinite(duration) or duration <= 0:
             raise RuntimeError("Входной MP3 не прошёл полную проверку")
-        total += round(48000 * duration)
-    return total
+        counts.append(round(48000 * duration))
+    return counts
 
 
 class AudioMergeMixin:
@@ -97,14 +97,16 @@ class AudioMergeMixin:
                 requested_split_hours = MAX_SPLIT_HOURS
 
             if requested_split_hours > 0 and total_duration >= 3600 * requested_split_hours + 0.1:
-                samples = _concat_samples(self, valid_files)
-                if samples is not None:
+                track_samples = _concat_samples(self, valid_files)
+                if track_samples is not None:
+                    samples = sum(track_samples)
                     total_duration = samples / 48000
                     if total_duration >= 3600 * requested_split_hours + 0.1:
                         try:
                             self.split_audio_file(list_file, split_dir, folder_name, requested_split_hours,
-                                                  audio_files=audio_files, concat_samples=samples)
-                        except DirectSplitFailed as error:
+                                                  audio_files=audio_files, concat_samples=samples,
+                                                  concat_track_samples=track_samples)
+                        except (DirectSplitFailed, subprocess.TimeoutExpired) as error:
                             if self.cancel_flag.is_set():
                                 raise CommandCancelledError("Объединение остановлено") from error
                             self.log("⚠️ Прямое объединение не прошло проверку. Использую общий MP3.", "WARNING")
@@ -122,12 +124,14 @@ class AudioMergeMixin:
                                     f"Длительность: {self.format_duration(total_duration)}",
                                     duration=total_duration, output=f"{folder_name}_Объединенное.mp3" if not requested_split_hours else "Промежуточный общий MP3")
             r = self.run_command(
-                cmd, MERGE_TIMEOUT_SEC, "merge_audio_files",
+                cmd, audio_job_timeout(total_duration, MERGE_TIMEOUT_SEC), "merge_audio_files",
                 {
                     "output_path": output_path,
                     "folder_name": folder_name,
                     "audio_count": len(valid_files),
                     "split_hours": requested_split_hours,
+                    "audio_work_sec": total_duration,
+                    "progress_paths": [str(temp_out)],
                 }
             )
             if r.returncode != 0 or (r.stderr or "").strip():
@@ -185,8 +189,8 @@ class AudioMergeMixin:
             succeeded = True
             self.log("✅ Объединение завершено!", "SUCCESS")
 
-        except subprocess.TimeoutExpired:
-            self.log(f"❌ Таймаут объединения (>{MERGE_TIMEOUT_SEC // 3600} час)", "ERROR")
+        except subprocess.TimeoutExpired as error:
+            self.log(f"❌ Тайм-аут FFmpeg: {error.timeout} сек. ({getattr(error, 'reason', 'deadline')})", "ERROR")
             raise
         except CommandCancelledError:
             self.log("🛑 Объединение остановлено пользователем", "WARNING")

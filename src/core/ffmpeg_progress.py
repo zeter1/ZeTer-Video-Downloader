@@ -33,6 +33,47 @@ def parse_progress(text):
     return seconds, speed
 
 
+class AudioProgressWatchdog:
+    """Track actual media progress; repeated heartbeat packets are not progress."""
+
+    def __init__(self, now, stall_seconds=600, leadin_seconds=0):
+        self.last_movement = now
+        self.stall_seconds = stall_seconds
+        # A long trim can decode input before its first output sample.
+        self.initial_grace = max(stall_seconds, math.ceil(leadin_seconds / 12) + 120)
+        self.seconds = 0
+        self.bytes_written = 0
+        self.has_progress = False
+
+    def stalled(self, now, seconds=None, bytes_written=0):
+        advanced = False
+        if seconds is not None and math.isfinite(seconds) and seconds > self.seconds:
+            self.seconds = seconds
+            advanced = True
+        if bytes_written > self.bytes_written:
+            self.bytes_written = bytes_written
+            advanced = True
+        if advanced:
+            self.last_movement = now
+            self.has_progress = True
+        limit = self.stall_seconds if self.has_progress else self.initial_grace
+        return now - self.last_movement >= limit
+
+    @property
+    def effective_limit(self):
+        return self.stall_seconds if self.has_progress else self.initial_grace
+
+
+def output_bytes(paths):
+    size = 0
+    for path in paths:
+        try:
+            size += Path(path).stat().st_size
+        except OSError:
+            pass
+    return size
+
+
 class AudioProgress:
     """Read FFmpeg's own progress file without interfering with communicate()."""
 
@@ -73,7 +114,8 @@ class AudioProgress:
             packet = "".join(lines[:end])
             seconds, speed = parse_progress(packet)
             self.pending = "".join(lines[end:])
-            self.dashboard.operation_sample(seconds, speed)
+            if self.dashboard is not None:
+                self.dashboard.operation_sample(seconds, speed)
             ledger = getattr(self.dashboard, "telemetry", None)
             if ledger is not None:
                 try:
@@ -81,6 +123,7 @@ class AudioProgress:
                 except ValueError:
                     pass
                 ledger.disk()
+            return seconds
 
     def close(self):
         if self.directory is not None:
