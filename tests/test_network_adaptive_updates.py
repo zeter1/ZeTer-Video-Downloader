@@ -41,6 +41,29 @@ class AdaptiveNetworkTests(unittest.TestCase):
         state.observe(bad, "d", success=True)
         self.assertIn(bad, state.order_strategies([bad, good, other, progressive]))
 
+    def test_useful_progress_restores_slot_without_counting_same_url_twice(self):
+        state = QueueCapabilities()
+        state.network_stalled("a")
+        state.network_stalled("b")
+        self.assertEqual(state.slots(2), 1)
+        state.transfer_progressed("c")
+        state.transfer_progressed("c")
+        self.assertEqual(state.slots(2), 1)
+        self.assertFalse(state.network_pressure("d"))
+        state.transfer_completed("d")
+        self.assertEqual(state.slots(2), 2)
+
+    def test_slow_fallback_does_not_jump_ahead_of_fast_full_hd(self):
+        state = QueueCapabilities()
+        fast = {"name": "fast"}
+        slow = {"name": "slow", "fallback_format": True, "socket_timeout": 90}
+        other = {"name": "other"}
+        progressive = {"name": "progressive", "progressive_format": True}
+        for url in ("a", "b", "c"):
+            state.observe(fast, url, stalled_network=True)
+        self.assertEqual(state.order_strategies([fast, slow, other, progressive]),
+                         [other, fast, slow, progressive])
+
 
 class ManagedUpdateTests(unittest.TestCase):
     def test_asset_is_pinned_and_digest_mandatory(self):

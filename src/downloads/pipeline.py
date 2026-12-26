@@ -54,7 +54,7 @@ def _download(app, urls, shared, on_ready):
                                        "download_worker_failed", {"url": url}, error)
                 else:
                     if isinstance(path, (str, Path)) and not app.cancel_flag.is_set():
-                        policy.transfer_completed()
+                        policy.transfer_completed(url)
                         on_ready(url, str(path))
 
     if not app.cancel_flag.is_set():

@@ -41,7 +41,7 @@ STATUS = {
     "skipped": "Уже скачано", "failed": "Не скачалось", "audio_error": "Ошибка MP3",
     "audio_missing": "Нет аудиодорожки",
     "problematic": "Пропущено", "cancelled": "Остановлено", "unfinished": "Не завершено",
-    "invalid": "Ссылка не подходит",
+    "invalid": "Ссылка не подходит", "deferred": "Отложено",
 }
 READY = {"video", "done", "mp3", "skipped"}
 AUDIO_ERRORS = {"audio_error", "audio_missing"}
@@ -50,7 +50,7 @@ RETRY = {"failed", "problematic", "cancelled", "unfinished"}
 ACTIVE = {"starting", "downloading", "checking", "audio_source", "audio"}
 FILTERS = (
     ("Все", set(STATUS)),
-    ("К обработке", {"waiting", "cancelled"}),
+    ("К обработке", {"waiting", "cancelled", "deferred"}),
     ("В работе", ACTIVE),
     ("Готовые", READY),
     ("Ошибки", ERRORS),
@@ -402,18 +402,21 @@ class DownloadDashboardMixin:
             (identity_for(url), name) for url, (_, name) in state if name
         )
 
-        def display_title(key):
+        def display_title(key, url):
             archived = self._dashboard_archive_entries.get(key)
+            video_id = self.extract_video_id(url) if self.is_youtube_url(url) else None
+            fallback = (f"YouTube · ID: {video_id}" if video_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id)
+                        else "Название недоступно")
             return (titles.get(key) or self._dashboard_session_titles.get(key)
-                    or (archived.title if archived else "Название недоступно"))
+                    or (archived.title if archived else fallback))
 
-        rows = {url: (status, display_title(identity_for(url))) for url, (status, _) in state}
+        rows = {url: (status, display_title(identity_for(url), url)) for url, (status, _) in state}
         if working:
             self._dashboard_draft = None
         else:
             for url, identity, status, issue in self._dashboard_draft_rows(session):
                 if url not in rows or rows[url][0] == "skipped":
-                    rows[url] = status, issue or display_title(identity)
+                    rows[url] = status, issue or display_title(identity, url)
 
         now = time()
         with self.ytdlp_runtime_lock:
@@ -451,7 +454,9 @@ class DownloadDashboardMixin:
                     activity = session.telemetry.activity_snapshot(url)
                     if activity:
                         activities[url] = activity
-        key = visible, totals, query, working, error_videos, tuple(activities.items())
+        failure_reasons = {url: session.download_error(url) for url, _, status, _ in visible
+                           if session is not None and status in {"failed", "deferred"}}
+        key = visible, totals, query, working, error_videos, tuple(activities.items()), tuple(failure_reasons.items())
         if key == self._dashboard_last:
             if thumbnails_changed:
                 self._dashboard_table.redraw()
@@ -469,7 +474,8 @@ class DownloadDashboardMixin:
                 "В этом фильтре нет файлов" if rows else "Добавьте ссылки или плейлист")
         self._dashboard_hint.set(hint)
         self._dashboard_table.update_rows(tuple(
-            QueueRow(url, title, activities.get(url, ("", ""))[0] or STATUS[status],
+            QueueRow(url, title, activities.get(url, ("", ""))[0]
+                     or (failure_reasons.get(url) if status == "failed" else "") or STATUS[status],
                      ("#8d361d", "#cb704e") if status in ERRORS else
                      ("#315f22", "#75a45f") if status in ACTIVE else ("#536157", ""),
                      max(0, min(100, pct)) if pct is not None and activities.get(url, ("", ""))[0] not in
@@ -478,7 +484,8 @@ class DownloadDashboardMixin:
                      and self.is_youtube_url(url) else None,
                      "Повторить MP3" if status == "audio_error" and url in error_videos
                      and self.can_retry_queue_audio(url) else None,
-                     "MP4 сохранён" if url in error_videos else activities.get(url, ("", ""))[1])
+                     "MP4 сохранён" if url in error_videos else failure_reasons.get(url)
+                     or activities.get(url, ("", ""))[1])
             for url, title, status, pct in visible
         ), reset_scroll=query != self._dashboard_query)
         self._dashboard_query = query

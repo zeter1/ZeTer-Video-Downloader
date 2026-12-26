@@ -36,6 +36,7 @@ class DiagnosticsClassificationMixin:
         if any(marker in normalized for marker in (
             "sign in", "not a bot", "private video", "members-only",
             "age-restricted", "login required", "cookie database", "could not copy chrome cookie",
+            "войдите в аккаунт, чтобы подтвердить", "войдите в свой аккаунт",
         )):
             return "youtube_auth_required"
         if any(f"http error {code}" in normalized for code in (429, 500, 502, 503, 504)):
@@ -159,7 +160,9 @@ class DiagnosticsClassificationMixin:
                 "Проверить строку -f и сортировку -S в command_details.args.",
                 "Сравнить requested quality с доступными форматами YouTube для этого video_id.",
             ])
-        elif any(x in text for x in ("sign in", "private video", "members-only", "age-restricted", "cookie database", "could not copy chrome cookie", "not a bot")):
+        elif error_code == "youtube_auth_required" or any(x in text for x in (
+                "sign in", "private video", "members-only", "age-restricted", "cookie database",
+                "could not copy chrome cookie", "not a bot")):
             category = "auth_or_cookies"
             next_checks.extend([
                 "Проверить по stderr, запрошена ли авторизация для этой ссылки.",

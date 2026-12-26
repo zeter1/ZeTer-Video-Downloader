@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 import webbrowser
 
 from src.ui.studio_widgets import INK, LINE, MUTED, WHITE
+from src.downloads.session_view import DOWNLOAD_FAILURE_LABELS
 
 
 class QueueRow(NamedTuple):
@@ -145,7 +146,8 @@ class QueueRows(ttk.Frame):
 
     def _columns(self, width):
         action = max(122, self.label_font.measure("Повторить MP3") + 58)
-        status = max(146, self.status_font.measure("MP4 и MP3 готовы") + 27)
+        status = max(146, max(self.status_font.measure(label)
+                             for label in ("MP4 и MP3 готовы", *DOWNLOAD_FAILURE_LABELS.values())) + 27)
         compact = width < action + status + max(210, self.title_font.measure("Название видео") * 2)
         action_x = width - (45 if compact else action)
         return compact, action_x if compact else action_x - status, action_x

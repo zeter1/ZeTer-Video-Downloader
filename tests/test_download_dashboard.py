@@ -16,6 +16,33 @@ from src.ui.download_dashboard import DownloadDashboardMixin, FILTERS, download_
 
 
 class DashboardSessionTests(unittest.TestCase):
+    def test_deferred_status_safe_reason_and_final_counters(self):
+        url = "https://www.youtube.com/watch?v=fixture0001"
+        app = self.make_dashboard("")
+        app.is_downloading = True
+        view = app._dashboard_session = DownloadSessionView([url])
+        view.telemetry.configure(1, False, False)
+        view.telemetry.start_download(1)
+        view.set_download_error(url, "reset")
+        view.update(url, "deferred")
+        app.refresh_download_dashboard()
+        row = app._dashboard_table.update_rows.call_args.args[0][0]
+        self.assertEqual(row.status, "Отложено")
+        self.assertIn("fixture0001", row.title)
+        self.assertEqual(row.detail, "Сетевой разрыв (10054)")
+        self.assertEqual(view.telemetry.snapshot()["error_count"], 0)
+        view.update(url, "starting")
+        view.set_download_error(url, "forbidden")
+        view.update(url, "failed")
+        app.refresh_download_dashboard()
+        row = app._dashboard_table.update_rows.call_args.args[0][0]
+        self.assertEqual(row.status, "Отказ в доступе (403)")
+        self.assertEqual(view.telemetry.snapshot()["error_count"], 1)
+        view.set_download_error(url, "https://cdn.invalid/?token=secret")
+        self.assertEqual(view.download_error(url), "")
+        view.finish("failed")
+        self.assertEqual(view.result(), (0, 1))
+
     def test_completed_video_and_failed_audio_remain_distinct(self):
         view = DownloadSessionView(["one", "two", "three"])
         with ThreadPoolExecutor(max_workers=2) as workers:

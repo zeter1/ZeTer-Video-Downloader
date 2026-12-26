@@ -201,6 +201,13 @@ def analyze_yt_dlp_failure(
         stage = "format_selection"
         likely_root_cause = "Текущий client/format profile не предоставляет запрошенный формат."
         recommended_action = "Пробовать следующий YouTube client/format profile без снижения лимита 1080p."
+    elif (any(line.startswith("[DOWNLOAD_PLAN]") for line in download_plan_lines)
+          and ("http error 403" in evidence or "forbidden" in evidence)):
+        kind = "media_access_forbidden"
+        stage = "media_transfer"
+        likely_root_cause = "Формат выбран, но сервер отклонил запрос медиаданных (HTTP 403)."
+        recommended_action = "Не повторять эквивалентные запросы; проверить доступность другого допустимого формата."
+        diagnostic_quality = "medium"
     elif (any(marker in evidence for marker in (
             "timed out", "connection reset", "connectionreseterror", "connection aborted",
             "http error 403", "forbidden", "http error 429", "http error 500",

@@ -5,6 +5,12 @@ from threading import Lock
 from src.downloads.processing_ledger import ProcessingLedger, ROW_EVENTS
 
 DOWNLOAD_PHASE = "Скачивание видео"
+DOWNLOAD_FAILURE_LABELS = {
+    "reset": "Сетевой разрыв (10054)", "network": "Сетевая ошибка",
+    "forbidden": "Отказ в доступе (403)", "auth": "Требуется авторизация",
+    "format": "Формат недоступен", "unavailable": "Видео недоступно",
+    "merge": "Ошибка объединения",
+}
 
 
 class DownloadSessionView:
@@ -17,6 +23,7 @@ class DownloadSessionView:
         self._video_paths = {}
         self._audio_paths = {}
         self._audio_errors = {}
+        self._download_errors = {}
         self._result = None
         self._phase = DOWNLOAD_PHASE
         self._operation = None
@@ -60,6 +67,14 @@ class DownloadSessionView:
         with self._lock:
             return self._operation[:5] if self._operation is not None else None
 
+    def set_download_error(self, url, code):
+        with self._lock:
+            self._download_errors[url] = DOWNLOAD_FAILURE_LABELS.get(code, "")
+
+    def download_error(self, url):
+        with self._lock:
+            return self._download_errors.get(url, "")
+
     def update(self, url, status, path=None):
         with self._lock:
             self._run_urls.add(url)
@@ -76,6 +91,8 @@ class DownloadSessionView:
                     title = key.stem
                 self._video_urls[key] = url
             self._rows[url] = (status, title)
+            if status in {"starting", "video", "audio_source", "skipped"}:
+                self._download_errors.pop(url, None)
             self.telemetry.event(url, ROW_EVENTS.get(status, status))
             if path is not None and status in {"video","audio"}:
                 self.telemetry.source(url, path, "MP4")
@@ -132,6 +149,7 @@ class DownloadSessionView:
             retry._video_paths = self._video_paths.copy()
             retry._audio_paths = self._audio_paths.copy()
             retry._audio_errors = self._audio_errors.copy()
+            retry._download_errors = self._download_errors.copy()
             retry._rows[url] = "audio", self._rows.get(url, ("", ""))[1]
             retry._audio_paths.pop(url, None)
             retry._phase = "Создание MP3"
@@ -147,7 +165,7 @@ class DownloadSessionView:
         with self._lock:
             for url in self._run_urls:
                 status, title = self._rows[url]
-                if status in {"waiting", "starting", "downloading", "checking", "audio", "audio_source"}:
+                if status in {"waiting", "starting", "downloading", "checking", "audio", "audio_source", "deferred"}:
                     self._rows[url] = (unfinished, title)
             statuses = [self._rows[url][0] for url in self._run_urls]
             self._result = (

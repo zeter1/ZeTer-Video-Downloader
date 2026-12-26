@@ -6,7 +6,9 @@ import threading
 from src.core.concurrency import ThreadSafeList
 from src.core.errors import CommandCancelledError
 
-from src.core.constants import YT_DLP_MAX_FAILED_ATTEMPTS, YT_DLP_FAILED_ATTEMPT_BUDGET_SEC
+from src.core.constants import (
+    YT_DLP_MAX_FAILED_ATTEMPTS, YT_DLP_FAILED_ATTEMPT_BUDGET_SEC, YT_DLP_SOCKET_TIMEOUT,
+)
 
 
 _STATE_LOCK = threading.Lock()
@@ -36,15 +38,18 @@ class QueueCapabilities:
         self.excluded = {}
         self.ios_failed_videos = {}
         self.transient_failures = set()
+        self.deferred_started = set()
         self.stalls = self.clean_finishes = 0
         self.constrained = False
         self.stalled_urls = set()
+        self.recovery_urls = set()
         self.strategy_stalls = {}
         self.strategy_successes = {}
 
     def network_stalled(self, url=None):
         with self.lock:
             self.clean_finishes = 0
+            self.recovery_urls.clear()
             if url is not None:
                 self.stalled_urls.add(url)
                 self.stalls = len(self.stalled_urls)
@@ -53,13 +58,20 @@ class QueueCapabilities:
             if self.stalls >= 2:
                 self.constrained = True
 
-    def transfer_completed(self):
+    def transfer_completed(self, url=None):
         with self.lock:
             self.stalls = 0
             self.stalled_urls.clear()
-            self.clean_finishes += 1
+            if url is None or url not in self.recovery_urls:
+                self.clean_finishes += 1
+                if url is not None:
+                    self.recovery_urls.add(url)
             if self.clean_finishes >= 2:
                 self.constrained = False
+
+    def transfer_progressed(self, url):
+        """Useful persistent media growth is recovery evidence, not completion."""
+        self.transfer_completed(url)
 
     def network_pressure(self, url):
         with self.lock:
@@ -80,7 +92,9 @@ class QueueCapabilities:
                 return strategies
             first = bool(strategies and strategies[0].get("progressive_format"))
             return sorted(strategies, key=lambda item: (
-                bool(item.get("progressive_format")) != first, rank(item)))
+                bool(item.get("progressive_format")) != first,
+                item.get("socket_timeout", YT_DLP_SOCKET_TIMEOUT) > YT_DLP_SOCKET_TIMEOUT,
+                rank(item)))
 
     def slots(self, maximum):
         with self.lock:
@@ -96,7 +110,15 @@ class QueueCapabilities:
 
     def deferred_urls(self, failed_urls):
         with self.lock:
-            return list(dict.fromkeys(url for url in failed_urls if url in self.transient_failures))
+            return list(dict.fromkeys(url for url in failed_urls
+                                      if url in self.transient_failures and url not in self.deferred_started))
+
+    def claim_deferred(self, url):
+        with self.lock:
+            if url not in self.transient_failures or url in self.deferred_started:
+                return False
+            self.deferred_started.add(url)
+            return True
 
     def skip_reason(self, strategy):
         with self.lock:
@@ -150,6 +172,30 @@ def deferred_strategy_order(strategies):
                   if item["name"] in priority else len(priority))
 
 
+class MediaAccessFailures:
+    """Per-video evidence only; keep independent routes and selectors eligible."""
+
+    def __init__(self):
+        self.denied = {}
+
+    @staticmethod
+    def scope(catalog_key, profile, command):
+        def options(names):
+            return tuple((arg, command[i + 1]) for i, arg in enumerate(command[:-1])
+                         if arg in names)
+        transport = options({"--downloader", "--downloader-args"})
+        variant = options({"--http-chunk-size", "--concurrent-fragments"})
+        return (catalog_key, profile, command[command.index("-f") + 1], transport), variant
+
+    def rejected(self, scope, variant):
+        variants = self.denied.get(scope, ())
+        # One distinct transfer variant may help if the denial was range-related.
+        return variant in variants or len(variants) >= 2
+
+    def observe(self, scope, variant):
+        self.denied.setdefault(scope, set()).add(variant)
+
+
 def transfer_growth(before, after, elapsed):
     """Credit persistent growth only. Renaming a .part is not a new transfer."""
     def totals(files):
@@ -194,10 +240,13 @@ class RetryBudget:
 
 def retry_deferred_downloads(app, urls, downloaded_videos, failed_urls, problematic_downloads, *, on_ready=None):
     """Retry only transient failures, once, after all primary workers stop."""
-    deferred = queue_capabilities(app).deferred_urls(failed_urls.copy())
+    policy = queue_capabilities(app)
+    deferred = policy.deferred_urls(failed_urls.copy())
     for url in deferred:
         if app.cancel_flag.is_set():
             break
+        if not policy.claim_deferred(url):
+            continue
         app.log(f"Повтор после основной очереди: {url}", "INFO")
         retry_failed, retry_problematic = ThreadSafeList(), ThreadSafeList()
         retry_downloaded = ThreadSafeList()
@@ -210,6 +259,9 @@ def retry_deferred_downloads(app, urls, downloaded_videos, failed_urls, problema
         except Exception as error:
             app.record_problem("Deferred download worker failed", "ERROR",
                                "download_worker_failed", {"url": url}, error)
+            dashboard = getattr(app, "_dashboard_session", None)
+            if dashboard is not None:
+                dashboard.update(url, "failed")
             continue
         paths, problems = retry_downloaded.copy(), retry_problematic.copy()
         for path in paths:

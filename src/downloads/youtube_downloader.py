@@ -23,12 +23,12 @@ from src.downloads.youtube_recovery import (
     handle_postprocessing_failure, record_orchestration_exception,
 )
 from src.downloads.youtube_retry import (
-    has_auth_error, has_critical_error, has_youtube_retry_error,
+    download_failure_code, has_auth_error, has_critical_error, has_youtube_retry_error,
 )
 from src.downloads.youtube_strategy_catalog import build_ytdlp_strategy_plan
 from src.downloads.youtube_resume import recover_completed_video, prefer_saved_strategy, remember_strategy
 from src.downloads.youtube_queue_policy import (
-    RetryBudget, auth_scope, deferred_strategy_order, queue_capabilities, transfer_growth,
+    MediaAccessFailures, RetryBudget, auth_scope, deferred_strategy_order, queue_capabilities, transfer_growth,
 )
 from src.downloads.youtube_candidate_formats import (
     exclude_downloaded_lower_formats, quality_catalog_miss, quality_catalog_scope,
@@ -84,6 +84,7 @@ class YouTubeDownloaderMixin:
         prefer_any = False
         downloaded_lower_formats = {}
         catalog_misses = {}
+        media_access_failures = MediaAccessFailures()
         for attempt, strategy in enumerate(strategies, 1):
             if success_video or self.cancel_flag.is_set():
                 break
@@ -125,6 +126,13 @@ class YouTubeDownloaderMixin:
             if (best_lower_candidate_path and verified_reserve_height is None
                     and strategy.get('progressive_format')):
                 break
+            sizes_before = download_workspace_sizes(download_temp_dir)
+            # Once a route stalls without any media, avoid multiplying the
+            # next attempt's transport time by CLI retries. Existing bytes
+            # and normal transfers retain their original retry settings.
+            if (self.is_youtube_url(url) and not any(sizes_before.values())
+                    and (network_failure_count > 0 or queue_pressure)):
+                strategy = dict(strategy, retries=0)
             (
                 cmd_v,
                 ejs_args,
@@ -151,10 +159,17 @@ class YouTubeDownloaderMixin:
                 cmd_v = exclude_downloaded_lower_formats(cmd_v, lower_format_ids)
             else:
                 cmd_v = require_better_video(cmd_v, verified_reserve_height)
+            media_scope, media_variant = media_access_failures.scope(catalog_key, profile, cmd_v)
+            if media_access_failures.rejected(media_scope, media_variant):
+                self.record_problem(
+                    "Пропущён повторный запрос медиаданных после отказа HTTP 403",
+                    "INFO", "yt_dlp_media_access_scope_reused",
+                    {"url": url, "strategy": strategy["name"]},
+                )
+                continue
             if attempt > 1:
                 self.log(f"🔄 Попытка {attempt}/{len(strategies)}: {strategy['name']}", "INFO")
             attempt_started = time.monotonic()
-            sizes_before = download_workspace_sizes(download_temp_dir)
             try:
                 if attempt == 1:
                     log_first_attempt(
@@ -260,11 +275,16 @@ class YouTubeDownloaderMixin:
                     slow_network_failure_count = failure.slow_network_failure_count
                     is_network_error = failure.is_network_error
                     failure_analysis = failure.failure_analysis
+                    if (self.is_youtube_url(url) and not progressed
+                            and failure_analysis.get("kind") == "media_access_forbidden"):
+                        media_access_failures.observe(media_scope, media_variant)
                     retry_budget.failed(attempt_elapsed, network=is_network_error, progressed=progressed)
                     if is_network_error:
                         had_network_failure = True
                         if not progressed:
                             capabilities.network_stalled(url)
+                        else:
+                            capabilities.transfer_progressed(url)
                     capabilities.observe(
                         strategy, url, last_error,
                         confirmed_catalog_miss=confirmed_catalog_miss and not lower_format_ids,
@@ -448,6 +468,8 @@ class YouTubeDownloaderMixin:
                             force_progressive_fallback = True
                         else:
                             prefer_any = True
+                else:
+                    capabilities.transfer_progressed(url)
                 reason = getattr(error, "reason", "command_timeout")
                 last_error = f"{reason}: {error.timeout} sec"
                 attempt_summaries.append({
@@ -505,6 +527,9 @@ class YouTubeDownloaderMixin:
         if not success_video and not self.cancel_flag.is_set():
             if had_network_failure and not has_auth_error(last_error or '') and not has_critical_error(last_error or ''):
                 capabilities.note_transient_failure(url)
+            dashboard = getattr(self, "_dashboard_session", None)
+            if dashboard is not None:
+                dashboard.set_download_error(url, download_failure_code(attempt_summaries))
             record_all_strategies_failed(
                 self, url=url, quality=quality, expected_video_id=expected_video_id,
                 last_error=last_error, strategy_count=len(strategies),

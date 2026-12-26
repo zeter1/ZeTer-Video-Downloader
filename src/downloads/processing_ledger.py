@@ -13,7 +13,7 @@ ROW_EVENTS = {"waiting":"Ожидание", "starting":"Подготовка з�
               "checking":"Проверка видео", "video":"MP4 готов", "audio":"Подготовка MP3",
               "audio_source":"Звук скачан", "mp3":"MP3 готов", "done":"MP4 и MP3 готовы", "skipped":"Пропущено: уже скачано", "failed":"Ошибка загрузки",
               "audio_error":"Ошибка MP3", "audio_missing":"Нет аудиодорожки", "problematic":"Проблемная загрузка",
-              "cancelled":"Остановлено", "unfinished":"Не завершено"}
+              "cancelled":"Остановлено", "unfinished":"Не завершено", "deferred":"Отложено для повторной попытки"}
 
 def file_size(path):
     try:

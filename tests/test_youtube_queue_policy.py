@@ -163,6 +163,46 @@ class QueuePolicyTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("youtube:player_client=android;lang=ru", calls[1].args[0])
 
+    def test_localized_auth_rejection_skips_equivalent_route(self):
+        plan = [strategy("default"), strategy("same-ipv4", network=["--force-ipv4"]),
+                strategy("independent", ["--extractor-args", "youtube:player_client=android"])]
+        error = "ERROR: [youtube] fixture: Войдите в аккаунт, чтобы подтвердить, что вы не бот."
+        self.assertEqual(analyze_yt_dlp_failure(error)["kind"], "authentication_required")
+        self.assertEqual(len(self.run_queue_video(plan, error)), 2)
+
+    def test_media_access_rejection_deduplicates_transfer_scope(self):
+        plan = [strategy("first", network=["--http-chunk-size", "1M"]),
+                strategy("duplicate", network=["--http-chunk-size", "1M"]),
+                strategy("second", network=["--http-chunk-size", "2M"]),
+                strategy("third", network=["--http-chunk-size", "3M"]),
+                strategy("ipv4", network=["--force-ipv4"]),
+                strategy("independent", ["--extractor-args", "youtube:player_client=android"]),
+                strategy("any", fallback_format=True)]
+        error = "[DOWNLOAD_PLAN] format_id=137+140 protocol=https+https\nERROR: HTTP Error 403: Forbidden"
+        self.assertEqual(analyze_yt_dlp_failure(error)["kind"], "media_access_forbidden")
+        for url in ("fixture-one", "fixture-two"):
+            calls = self.run_queue_video(plan, error, url)
+            self.assertEqual(len(calls), 5)
+            self.assertTrue(any("--force-ipv4" in c.args[0] for c in calls))
+            self.assertTrue(any("youtube:player_client=android;lang=ru" in c.args[0] for c in calls))
+        self.assertNotEqual(analyze_yt_dlp_failure("ERROR: HTTP Error 403: Forbidden")["kind"],
+                            "media_access_forbidden")
+
+    def test_zero_growth_transport_retries_shortened_but_parts_protected(self):
+        plan = [strategy("first"), strategy("different", network=["--force-ipv4"])]
+        error = "ERROR: ConnectionResetError [WinError 10054]"
+        calls = self.run_queue_video(plan, error, "no-progress")
+        self.assertEqual(len(calls), 2)
+        def retries(call):
+            cmd = call.args[0]
+            return cmd[cmd.index("--retries") + 1]
+        self.assertEqual([retries(c) for c in calls], ["1", "0"])
+        part = self.setup.download_temp_dir / "video.mp4.part"
+        part.write_bytes(b"existing")
+        calls = self.run_queue_video(plan, error, "saved-part")
+        self.assertEqual([retries(c) for c in calls], ["1", "1"])
+        self.assertEqual(part.read_bytes(), b"existing")
+
     def test_real_order_reaches_hls_fallback_within_retry_budget(self):
         for error in (CATALOG_MISS, 'WARNING: [youtube] Could not solve a challenge\n' + CATALOG_MISS):
             with self.subTest(error=error):

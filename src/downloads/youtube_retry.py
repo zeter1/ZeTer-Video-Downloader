@@ -16,7 +16,7 @@ AUTH_MARKERS = (
     "private video", "members-only", "sign in to confirm", "age-restricted",
     "confirm your age", "inappropriate", "login required",
     "cookie database", "could not copy chrome cookie", "not a bot",
-    "войдите в свой аккаунт",
+    "войдите в свой аккаунт", "войдите в аккаунт, чтобы подтвердить",
 )
 COOKIE_READ_FAILURE_MARKERS = (
     "cookie database", "could not copy chrome cookie", "failed to decrypt",
@@ -69,6 +69,28 @@ def has_youtube_retry_error(error_lower: str) -> bool:
 def cookie_read_failed(error_lower: str) -> bool:
     evidence = failure_message_evidence(error_lower)
     return any(marker in evidence for marker in COOKIE_READ_FAILURE_MARKERS)
+
+
+def download_failure_code(attempts):
+    """Return a fixed UI code, never the raw terminal message or media URL."""
+    kinds = {"authentication_required": "auth", "browser_cookie_read_failed": "auth",
+             "video_unavailable": "unavailable", "yt_dlp_format_unavailable": "format",
+             "media_access_forbidden": "forbidden", "dns_resolution_failed": "network",
+             "ffmpeg_timestamp_mux_failure": "merge", "yt_dlp_postprocessing_conversion_failed": "merge",
+             "output_inactivity": "network", "progress_stall": "network",
+             "zero_speed_stall": "network", "command_timeout": "network"}
+    for attempt in reversed(attempts):
+        kind = attempt.get("failure_kind")
+        if kind in kinds:
+            return kinds[kind]
+        if kind == "network_or_access_failure":
+            error = str(attempt.get("error_tail", "")).casefold()
+            if "10054" in error:
+                return "reset"
+            if "http error 403" in error or "forbidden" in error:
+                return "forbidden"
+            return "network"
+    return ""
 
 
 def extract_googlevideo_hosts(error_text: str) -> List[str]:

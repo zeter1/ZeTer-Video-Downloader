@@ -94,6 +94,25 @@ class NetworkRecoveryTests(unittest.TestCase):
         retry_deferred_downloads(app, ["transient", "permanent", "still-failing"], videos, failed, problems)
         self.assertEqual(app.download_single_video_task.call_count, 2)
 
+    def test_deferred_cannot_be_submitted_twice(self):
+        app = SyntheticApp()
+        app.download_single_video_task = Mock()
+        failed, videos, problems = ThreadSafeList(), ThreadSafeList(), ThreadSafeList()
+        failed.append("transient")
+        queue_capabilities(app).note_transient_failure("transient")
+        for _ in range(2):
+            retry_deferred_downloads(app, ["transient"], videos, failed, problems)
+        self.assertEqual(app.download_single_video_task.call_count, 1)
+        self.assertEqual(failed.copy(), ["transient"])
+
+    def test_diagnostics_localized_auth(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = make_diagnostic_app(Path(d))
+            output = "ERROR: [youtube] fixture: Войдите в аккаунт, чтобы подтвердить, что вы не бот."
+            hint = app._ai_debug_hint_for_problem_log("yt_dlp_download_attempt", "failure", output, None)
+            self.assertEqual(hint["category"], "auth_or_cookies")
+            self.assertEqual(hint["error_code"], "youtube_auth_required")
+
     def test_diagnostics_do_not_treat_cookie_flag_as_auth_failure(self):
         with tempfile.TemporaryDirectory() as d:
             app = make_diagnostic_app(Path(d))

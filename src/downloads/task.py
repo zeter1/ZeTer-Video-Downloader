@@ -132,6 +132,11 @@ class DownloadTaskMixin:
             else:
                 if not self.cancel_flag.is_set():
                     failed_urls.append(url)
+                    policy = getattr(self, "youtube_queue_capabilities", None)
+                    if count_progress and policy is not None and policy.deferred(url):
+                        status = "deferred"
+                        self.log(f"Отложено для повторной попытки: {url}", "WARNING")
+                        return
                     self.log(
                         f"❌ Не удалось скачать: {url}",
                         "ERROR",

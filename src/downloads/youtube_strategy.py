@@ -8,6 +8,7 @@ from typing import Dict
 from typing import List
 from typing import Tuple
 
+from src.downloads.youtube_retry import has_auth_error
 from src.core.constants import YT_DLP_ADAPTIVE_PRIMARY_FAILURE_THRESHOLD, YT_DLP_FAST_CONCURRENT_FRAGMENTS, YT_DLP_FAST_FAIL_ENABLED, YT_DLP_MAX_NETWORK_FAILURES_PER_VIDEO, YT_DLP_MAX_SLOW_NETWORK_FAILURES_PER_VIDEO, YT_DLP_SLOW_NETWORK_FAILURE_SEC
 
 
@@ -35,7 +36,7 @@ class YouTubeStrategyMixin:
             "forbidden",
             "unable to download api page",
         )
-        return any(marker in lowered for marker in markers)
+        return has_auth_error(text) or any(marker in lowered for marker in markers)
 
 
     def _is_youtube_network_error(self, text: str) -> bool:
