@@ -18,6 +18,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+from src.core.ytdlp_update import resolve_ytdlp
 from src.core.constants import FETCH_TITLE_TIMEOUT, MAX_VIDEOS_PER_LIST
 from src.ui.video_list import playlist_video_key
 
@@ -269,7 +270,7 @@ class PlaylistImportMixin:
             return None
         try:
             result = subprocess.run(
-                ["yt-dlp", "--skip-download", "--encoding", "utf-8", "--get-title",
+                [resolve_ytdlp(getattr(self, "app_dir", None)), "--skip-download", "--encoding", "utf-8", "--get-title",
                  "--no-cookies-from-browser", "--no-warnings", "--quiet", url],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", env=self._utf8_subprocess_env(),

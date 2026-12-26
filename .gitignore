@@ -70,6 +70,7 @@ Problem_Logs/
 *.opus
 
 # Optional local tool binaries
+/runtime-tools/
 ffmpeg.exe
 ffprobe.exe
 yt-dlp.exe

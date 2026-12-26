@@ -10,6 +10,7 @@ from pathlib import Path
 
 from src.core.constants import VIDEO_MAX_HEIGHT, YT_DLP_EXTRACTOR_RETRIES, YT_DLP_FRAGMENT_RETRIES, YT_DLP_NETWORK_RETRY_PAUSE_SEC, YT_DLP_RETRIES, YT_DLP_SOCKET_TIMEOUT
 from src.core.download_temp import RESUME_RESULT_PREFIX, resume_workspace_key
+from src.core.ytdlp_update import resolve_ytdlp
 from src.core.session_settings import output_mode, session_setting
 from src.downloads.youtube_resume import saved_title, preferred_saved_format_selector
 
@@ -140,7 +141,7 @@ def build_ytdlp_download_command(
         strategy.get('socket_timeout', YT_DLP_SOCKET_TIMEOUT)
     )
     cmd = [
-        "yt-dlp",
+        resolve_ytdlp(getattr(app, "app_dir", None)),
         "--user-agent",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "--no-playlist",

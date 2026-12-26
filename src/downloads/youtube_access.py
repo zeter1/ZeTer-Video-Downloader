@@ -11,6 +11,7 @@ import threading
 import urllib.request
 import urllib.parse
 
+from src.core.ytdlp_update import resolve_ytdlp
 from src.core.constants import DEFAULT_PROXY_EXAMPLE, YT_DLP_EJS_GITHUB_COMPONENT, YT_DLP_EJS_NPM_COMPONENT
 from src.core.session_settings import session_setting
 
@@ -154,7 +155,7 @@ class YouTubeAccessMixin:
             masked_proxy = self.mask_proxy_url(proxy_url)
             self.log(f"🌐 Проверяю proxy для yt-dlp: {masked_proxy}", "INFO")
             cmd = [
-                "yt-dlp", "--skip-download", "--no-playlist", "--no-cookies-from-browser",
+                resolve_ytdlp(getattr(self, "app_dir", None)), "--skip-download", "--no-playlist", "--no-cookies-from-browser",
                 "--encoding", "utf-8", "--socket-timeout", "20",
                 "--proxy", proxy_url, "--get-title", "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             ]

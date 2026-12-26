@@ -68,6 +68,9 @@ class YouTubeDownloaderMixin:
         deferred = capabilities.deferred(url)
         if deferred:
             strategies = deferred_strategy_order(strategies)
+        else:
+            strategies = capabilities.order_strategies(strategies)
+        queue_pressure = self.is_youtube_url(url) and capabilities.network_pressure(url)
         strategies = prefer_saved_strategy(download_temp_dir, strategies)
         success_video = False
         last_error    = None
@@ -189,6 +192,7 @@ class YouTubeDownloaderMixin:
                         source = find_completed_attempt_output(
                             self, res_v, url, download_temp_dir, video_files_before, expected_video_id, audio=True)
                         if source:
+                            capabilities.observe(strategy, url, success=True)
                             return source, next((line.removeprefix("[ZVD_DURATION] ").strip() for line in (res_v.stdout or "").splitlines()
                                                 if line.startswith("[ZVD_DURATION] ")), "")
                         self.record_problem("Не удалось подтвердить путь загруженной аудиодорожки",
@@ -260,10 +264,11 @@ class YouTubeDownloaderMixin:
                     if is_network_error:
                         had_network_failure = True
                         if not progressed:
-                            capabilities.network_stalled()
+                            capabilities.network_stalled(url)
                     capabilities.observe(
                         strategy, url, last_error,
                         confirmed_catalog_miss=confirmed_catalog_miss and not lower_format_ids,
+                        stalled_network=is_network_error and not progressed,
                     )
                     if confirmed_catalog_miss:
                         continue
@@ -347,6 +352,12 @@ class YouTubeDownloaderMixin:
                                 slow_network_failure_count,
                             )
                         )
+                        # Several other URLs already failed on this route. Check one
+                        # different full-HD protocol and one progressive route before
+                        # deferring; productive partial downloads use the old budget.
+                        if (queue_pressure and not progressed and not best_lower_candidate_path
+                                and not deferred):
+                            too_many_network_failures = True
                         if too_many_network_failures:
                             if not tried_any and not skip_risky_any_formats and not strategy.get("progressive_format"):
                                 prefer_any = True
@@ -429,9 +440,10 @@ class YouTubeDownloaderMixin:
                 _, progressed = transfer_growth(sizes_before, download_workspace_sizes(download_temp_dir), elapsed)
                 retry_budget.failed(elapsed, network=True, progressed=progressed)
                 if not progressed:
-                    capabilities.network_stalled()
+                    capabilities.network_stalled(url)
+                    capabilities.observe(strategy, url, stalled_network=True)
                     network_failure_count += 1
-                    if network_failure_count >= 2:
+                    if network_failure_count >= 2 or (queue_pressure and not deferred):
                         if tried_any or skip_risky_any_formats:
                             force_progressive_fallback = True
                         else:

@@ -5,7 +5,7 @@ loading Tkinter, diagnostics, subprocess helpers, or feature logic.
 """
 
 MAX_LOG_LINES        = 1000
-APP_VERSION          = "6.32"
+APP_VERSION          = "6.33"
 SOURCE_LAUNCHER_NAME = "ZeTer Video Downloader .py"
 MAX_VIDEOS_PER_LIST  = 1000
 MAX_CONCURRENT_DL    = 2
@@ -61,6 +61,7 @@ SOURCE_CODE_FILES = (
     'src/core/subprocess_runner.py',
     'src/core/windows_child_job.py',
     'src/core/ytdlp_runtime.py',
+    'src/core/ytdlp_update.py',
     'src/diagnostics/__init__.py',
     'src/diagnostics/classification.py',
     'src/diagnostics/events.py',

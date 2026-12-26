@@ -1,6 +1,7 @@
 """Проверка yt-dlp, FFmpeg, ffprobe и дополнительных зависимостей."""
 
 import subprocess
+from src.core.ytdlp_update import resolve_ytdlp
 
 
 class DependenciesMixin:
@@ -13,7 +14,8 @@ class DependenciesMixin:
                                   ("ffprobe", "-version")):
             try:
                 result = subprocess.run(
-                    [tool, version_arg], capture_output=True,
+                    [resolve_ytdlp(getattr(self, "app_dir", None)) if tool == "yt-dlp" else tool,
+                     version_arg], capture_output=True,
                     timeout=5, creationflags=self.subprocess_flags
                 )
                 if result.returncode == 0:

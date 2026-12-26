@@ -38,20 +38,49 @@ class QueueCapabilities:
         self.transient_failures = set()
         self.stalls = self.clean_finishes = 0
         self.constrained = False
+        self.stalled_urls = set()
+        self.strategy_stalls = {}
+        self.strategy_successes = {}
 
-    def network_stalled(self):
+    def network_stalled(self, url=None):
         with self.lock:
             self.clean_finishes = 0
-            self.stalls += 1
+            if url is not None:
+                self.stalled_urls.add(url)
+                self.stalls = len(self.stalled_urls)
+            else:
+                self.stalls += 1
             if self.stalls >= 2:
                 self.constrained = True
 
     def transfer_completed(self):
         with self.lock:
             self.stalls = 0
+            self.stalled_urls.clear()
             self.clean_finishes += 1
             if self.clean_finishes >= 2:
                 self.constrained = False
+
+    def network_pressure(self, url):
+        with self.lock:
+            return len(self.stalled_urls - {url}) >= 3
+
+    def order_strategies(self, strategies):
+        # Only demote a profile after independent failures; never ban it.
+        # Maintain the 1080p-first / progressive fallback partition.
+        with self.lock:
+            def rank(item):
+                name = item["name"]
+                successes = len(self.strategy_successes.get(name, ()))
+                failures = len(self.strategy_stalls.get(name, ()))
+                score = -1 if successes >= 2 and successes >= failures else (
+                    1 if failures >= 3 and not successes else 0)
+                return score
+            if not any(rank(item) for item in strategies):
+                return strategies
+            first = bool(strategies and strategies[0].get("progressive_format"))
+            return sorted(strategies, key=lambda item: (
+                bool(item.get("progressive_format")) != first, rank(item)))
 
     def slots(self, maximum):
         with self.lock:
@@ -74,9 +103,16 @@ class QueueCapabilities:
             return next((self.excluded[key] for key in _capabilities(strategy)
                          if key in self.excluded), None)
 
-    def observe(self, strategy, url, error="", success=False, confirmed_catalog_miss=False):
+    def observe(self, strategy, url, error="", success=False, confirmed_catalog_miss=False,
+                stalled_network=False):
         lower = str(error or "").casefold()
         with self.lock:
+            name = strategy["name"]
+            if success:
+                self.strategy_successes.setdefault(name, set()).add(url)
+                self.strategy_stalls.get(name, set()).discard(url)
+            elif stalled_network:
+                self.strategy_stalls.setdefault(name, set()).add(url)
             for key in _capabilities(strategy):
                 if key == "ipv6_dns" and any(marker in lower for marker in (
                         "getaddrinfo failed", "name or service not known", "nodename nor servname")):

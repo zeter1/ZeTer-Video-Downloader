@@ -129,6 +129,7 @@ class VideoDownloader(
         self.setup_ui()
         self.initialize_download_dashboard()
         self.root.after(3500, lambda: self.check_app_updates(automatic=True))
+        self.root.after(8000, self.check_ytdlp_updates)
         self.initialize_completion_notifications()
         self.initialize_problem_diagnostics()
         self.initialize_queue_recovery()

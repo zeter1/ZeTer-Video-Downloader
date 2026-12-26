@@ -9,6 +9,7 @@ import sys
 import tkinter as tk
 from tkinter import ttk
 import webbrowser
+from src.core.ytdlp_update import resolve_ytdlp
 
 
 _FFPROBE_INSTALL_HELP = (
@@ -92,7 +93,7 @@ class DependencyDialogMixin:
         self.log("🔄 Перепроверка зависимостей...", "INFO")
         try:
             r = subprocess.run(
-                ["yt-dlp", "--version"], capture_output=True,
+                [resolve_ytdlp(getattr(self, "app_dir", None)), "--version"], capture_output=True,
                 timeout=5, creationflags=self.subprocess_flags
             )
             if r.returncode == 0:

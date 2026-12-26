@@ -21,6 +21,7 @@ import traceback
 import urllib.request
 import urllib.parse
 
+from src.core.ytdlp_update import resolve_ytdlp
 from src.downloads.youtube_retry import is_terminal_failure_line
 from src.core.constants import PROBLEM_LOG_FORMAT_VERSION, PROBLEM_LOG_HEAD_CHARS, PROBLEM_LOG_RECENT_LINES, PROBLEM_LOG_SCHEMA_VERSION, PROBLEM_LOG_TAIL_CHARS
 
@@ -133,7 +134,7 @@ class DiagnosticsSnapshotsMixin:
 
         path_entries = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
         tool_commands = {
-            "yt-dlp": ["yt-dlp", "--version"],
+            "yt-dlp": [resolve_ytdlp(getattr(self, "app_dir", None)), "--version"],
             "aria2c": ["aria2c", "--version"],
             "ffmpeg": ["ffmpeg", "-version"],
             "ffprobe": ["ffprobe", "-version"],
@@ -144,7 +145,7 @@ class DiagnosticsSnapshotsMixin:
         }
         tools = {}
         for name, args in tool_commands.items():
-            resolved_path = shutil.which(name)
+            resolved_path = shutil.which(args[0])
             tools[name] = {
                 "resolved_path": resolved_path,
                 "version_check": (
