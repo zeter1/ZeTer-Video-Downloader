@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MARK = "<!-- changelog-entry:v1 -->"
 CYR = re.compile(r"[А-Яа-яЁё]")
 HEAD = re.compile(r"^(#{2,6}) (.+)$", re.M)
-FIELDS = ("Причина", "Изменение и польза", "Проверки")
+FIELDS = ("Причина", "Изменение и польза", "Подробности", "Проверки")
 
 def validate(text, previous=None):
     errors = []
@@ -20,7 +20,7 @@ def validate(text, previous=None):
             hit = re.search(r"(?m)^\*\*" + re.escape(field) + r":\*\*\s*(.+)", block)
             if not hit or len(CYR.findall(hit.group(1))) < 5:
                 errors.append(f"Пустое или слишком краткое поле: {field}")
-    if previous is not None and "changelog-entry:v1" in previous:
+    if previous is not None and "<!-- changelog-contract:v1 -->" in previous:
         old = {m.group(2) for m in HEAD.finditer(previous)}
         headings = list(HEAD.finditer(text))
         for i, m in enumerate(headings):
