@@ -261,7 +261,7 @@ scripts/             инструменты навигации и проверк
 
 **Автор:** [ZeTer / GitHub](https://github.com/zeter1)
 
-- **Email:** [zeter11@gmail.com](mailto:zeter11@gmail.com)
+- **Email:** `zeter11@gmail.com`
 - **Telegram:** [https://t.me/zeter1](https://t.me/zeter1)
 - **LinkedIn:** [https://www.linkedin.com/in/zeter/](https://www.linkedin.com/in/zeter/)
 - [Facebook](https://www.facebook.com/zeter1)
