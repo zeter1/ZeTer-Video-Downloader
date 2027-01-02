@@ -2,6 +2,8 @@
 import array
 from datetime import datetime
 import hashlib
+import json
+from tests.test_full_video_titles import TITLE, TITLE_FILE
 from pathlib import Path
 import shutil
 import subprocess
@@ -151,6 +153,7 @@ class FastAudioTests(unittest.TestCase):
             self.assertIn("bestaudio", cmd[cmd.index("-f")+1])
             target = test_resume_media_parts.ResumeMediaPartsTests.media_path(cmd).with_suffix(".m4a")
             created["track"] = target
+            (target.parent / TITLE_FILE).write_text(json.dumps(TITLE) + "\n", encoding="utf-8")
             created["foreign"] = target.parent / "чужой.part"
             created["foreign"].write_bytes(b"partial")
             ffmpeg("-f", "lavfi", "-i", "sine=frequency=770:sample_rate=48000:duration=2",
@@ -165,7 +168,8 @@ class FastAudioTests(unittest.TestCase):
         self.assertFalse(created["track"].exists())
         self.assertEqual(created["foreign"].read_bytes(), b"partial")
         target, = self.audio.glob("*.mp3")
-        self.assertFalse(target.name.startswith("ZVD-"))
+        self.assertEqual(target.name, TITLE + ".mp3")
+        self.assertFalse((created["track"].parent / TITLE_FILE).exists())
         self.assertAlmostEqual(tone(pcm(target), .3), 770, delta=8)
         self.assertEqual(app._dashboard_session.media_paths(url), (None, target))
         self.assertEqual(dict(app._dashboard_session.snapshot()[1])[url][0], "mp3")

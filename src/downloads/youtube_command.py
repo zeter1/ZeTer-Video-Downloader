@@ -10,6 +10,7 @@ from pathlib import Path
 
 from src.core.constants import VIDEO_MAX_HEIGHT, YT_DLP_EXTRACTOR_RETRIES, YT_DLP_FRAGMENT_RETRIES, YT_DLP_NETWORK_RETRY_PAUSE_SEC, YT_DLP_RETRIES, YT_DLP_SOCKET_TIMEOUT
 from src.core.download_temp import RESUME_RESULT_PREFIX, resume_workspace_key
+from src.core.media_titles import title_metadata_for_command
 from src.core.ytdlp_update import resolve_ytdlp
 from src.core.session_settings import output_mode, session_setting
 from src.downloads.youtube_resume import saved_title, preferred_saved_format_selector
@@ -220,6 +221,12 @@ def build_ytdlp_download_command(
         if original_title:
             name_template = original_title.replace("%", "%%") + ".%(ext)s"
         name_template = f"ZVD-{key[:8]} [{transport}-%(protocol)s-%(format_id)s] {name_template}"
+    # Preserve the untruncated extractor title independently of the stable
+    # transfer filename. Existing partial downloads retain their exact names.
+    title_file = title_metadata_for_command(download_temp_dir)
+    if title_file is not None:
+        cmd.extend(["--print-to-file", "before_dl:%(title)j",
+                    str(title_file).replace("%", "%%")])
     # The existing directory is literal even when its name contains a percent sign.
     output_template = Path(str(download_temp_dir).replace("%", "%%")) / name_template
     cmd.extend([

@@ -12,8 +12,9 @@ import subprocess
 from src.core.constants import AUDIO_DURATION_TOLERANCE_SEC, CONVERT_TIMEOUT_SEC, LOG_CATEGORY_DOWNLOAD_FAILED
 from src.core.errors import CommandCancelledError
 from src.core.session_settings import session_setting
-from src.core.download_temp import owned_resume_directory, resume_media_title, plain_download_path
+from src.core.download_temp import TITLE_METADATA, owned_resume_directory, resume_media_title, plain_download_path
 from src.downloads.queue_state import media_fingerprint
+from src.core.media_titles import original_download_title, safe_title_stem
 
 
 def _owned_audio_source(path, audio_dir):
@@ -33,6 +34,11 @@ def _release_audio_source(app, source, fingerprint, audio_dir, url, output):
             if (_owned_audio_source(source, audio_dir) and media_fingerprint(source) == fingerprint
                     and not app.cancel_flag.is_set()):
                 source.unlink()
+                if not any(resume_media_title(item, source.parent) != item.name
+                           for item in source.parent.iterdir()):
+                    title_file = source.parent / TITLE_METADATA
+                    if plain_download_path(title_file):
+                        title_file.unlink()
     except OSError as error:
         app.record_problem("Временная дорожка сохранена после создания MP3", "WARNING",
                            "audio_source_cleanup_failed", {"audio_file": str(output)}, error)
@@ -87,8 +93,12 @@ class AudioConvertMixin:
             audio_dir.mkdir(parents=True, exist_ok=True)
             # Equal names/durations do not establish that an MP3 belongs to this video.
             fingerprint = media_fingerprint(video_file) if audio_url else None
-            name = Path(resume_media_title(video_file, video_file.parent)).stem if audio_url else video_file.stem
+            full_title = original_download_title(video_file) if audio_url else None
+            name = (safe_title_stem(full_title) if full_title is not None else
+                    Path(resume_media_title(video_file, video_file.parent)).stem if audio_url else video_file.stem)
             audio_file = self.make_unique_media_path(audio_dir / f"{name}.mp3")
+            if full_title is not None:
+                self.log(f"Исходное название: {full_title!r}; имя файла: {audio_file.name}", "INFO")
 
             source_duration = (self.get_decoded_audio_duration(video_file) if audio_url
                                else self.get_media_duration(str(video_file)))

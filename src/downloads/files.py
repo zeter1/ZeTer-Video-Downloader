@@ -20,6 +20,7 @@ from src.core.download_temp import (
     resume_workspace_key,
 )
 from src.downloads.mp4_output import ensure_mp4_video
+from src.core.media_titles import fit_media_path, original_download_title, safe_title_stem
 
 
 _SUBTITLE_SUFFIX = re.compile(r"\.(?:ru|en)\.(?:vtt|srt|ttml|dfxp|ass|ssa|lrc|json3|srv[123])", re.IGNORECASE)
@@ -153,12 +154,13 @@ class DownloadFilesMixin:
                     return False
             return True
 
-        if available(desired_path):
-            return desired_path
+        suffixes = tuple(subtitles or {})
+        fitted = fit_media_path(desired_path, subtitle_suffixes=suffixes)
+        if available(fitted):
+            return fitted
         for counter in range(2, 1000):
-            candidate = desired_path.with_name(
-                f"{desired_path.stem} ({counter}){desired_path.suffix}"
-            )
+            candidate = fit_media_path(desired_path, subtitle_suffixes=suffixes,
+                                       counter=f" ({counter})")
             if available(candidate):
                 return candidate
         raise FileExistsError(f"Нет свободного имени для {desired_path.name}")
@@ -385,8 +387,10 @@ class DownloadFilesMixin:
             if src != original:
                 normalized = src
             final_video_dir.mkdir(parents=True, exist_ok=True)
-            clean_name = Path(resume_media_title(original, original.parent)).with_suffix(".mp4").name
-            if expected_video_id:
+            full_title = original_download_title(original)
+            clean_name = (safe_title_stem(full_title) + ".mp4" if full_title is not None
+                          else Path(resume_media_title(original, original.parent)).with_suffix(".mp4").name)
+            if expected_video_id and full_title is None:
                 clean_stem = Path(clean_name).stem
                 id_suffix = f" [{expected_video_id}]"
                 if clean_stem.endswith(id_suffix):
@@ -403,6 +407,8 @@ class DownloadFilesMixin:
                     # Same-volume Windows rename fails if another writer claims the destination.
                     move = lambda _source, target: src.rename(target)
                 publish_download_files(self, src, dst, subtitles, move)
+            if full_title is not None:
+                self.log(f"Исходное название: {full_title!r}; имя файла: {dst.name}", "INFO")
             if normalized is not None:
                 normalized = None
                 try:

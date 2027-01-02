@@ -7,12 +7,14 @@ from typing import Optional
 from pathlib import Path
 from typing import Tuple
 import os
+import hashlib
 import platform
 import shutil
 import threading
 
 from src.core.constants import AUDIO_DURATION_TOLERANCE_SEC, MIN_AUDIO_FILE_SIZE_BYTES, MIN_VIDEO_FILE_SIZE_BYTES, VIDEO_MAX_HEIGHT
 from src.downloads.media_probe import _dimensions, _first_video, _real_video_tracks
+from src.core.media_titles import fit_media_path
 import math
 
 
@@ -210,8 +212,14 @@ class MediaValidationMixin:
 
 
     def _conversion_temp_path(self, audio_file: Path) -> Path:
-        return audio_file.with_name(
+        candidate = audio_file.with_name(
             f".{audio_file.stem}.{os.getpid()}.{threading.get_ident()}.converting.mp3"
+        )
+        if fit_media_path(candidate) == candidate:
+            return candidate
+        digest = hashlib.sha256(audio_file.name.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        return audio_file.with_name(
+            f".zvd-{digest}.{os.getpid()}.{threading.get_ident()}.converting.mp3"
         )
 
 

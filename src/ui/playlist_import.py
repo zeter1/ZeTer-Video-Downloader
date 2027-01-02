@@ -161,7 +161,7 @@ class PlaylistImportMixin:
             if 'title' in renderer:
                 t = renderer['title']
                 if 'runs' in t and t['runs']:
-                    title_text = t['runs'][0].get('text', '')
+                    title_text = ''.join(run.get('text', '') for run in t['runs'])
                 elif 'simpleText' in t:
                     title_text = t['simpleText']
         except Exception:
@@ -185,7 +185,7 @@ class PlaylistImportMixin:
                          ('&#39;', "'"), ('&nbsp;', ' ')]:
             title = title.replace(old, new)
         title = ' '.join(title.split())
-        return title[:150]
+        return title
 
 
     def _prepare_playlist_titles(self, videos):

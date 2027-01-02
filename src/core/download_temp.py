@@ -12,6 +12,7 @@ from src.core.constants import SUPPORTED_VIDEO_EXTENSIONS, YT_DLP_RUNTIME_TAIL_L
 
 
 RESUME_MARKER = '.zvd-resume'
+TITLE_METADATA = ".zvd-title.jsonl"
 RECOVERY_MARKER = '.preserve_download'
 RESUME_RESULT_PREFIX = '[ZVD_RESULT] '
 _RESUME_DIRECTORY = re.compile(r'resume-v1-([0-9a-f]{32})(?:-[0-9]+)?')
@@ -146,9 +147,10 @@ class DownloadTempMixin:
                     continue
                 item.unlink()
                 deleted.append(item.name)
-            checkpoint = directory / ".zvd-strategy"
-            if owned_resume_directory(directory) and plain_download_path(checkpoint):
-                checkpoint.unlink()
+            for metadata_name in (".zvd-strategy", TITLE_METADATA):
+                checkpoint = directory / metadata_name
+                if owned_resume_directory(directory) and plain_download_path(checkpoint):
+                    checkpoint.unlink()
             if owned_resume_directory(directory) and set(directory.iterdir()) == {directory / RESUME_MARKER}:
                 (directory / RESUME_MARKER).unlink()
                 directory.rmdir()

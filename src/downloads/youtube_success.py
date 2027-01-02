@@ -21,6 +21,7 @@ from src.core.download_temp import (
     resume_workspace_key,
 )
 from src.downloads.files import matching_download_subtitles, publish_download_files
+from src.core.media_titles import original_download_title, save_candidate_title, remove_candidate_title
 from src.downloads.youtube_candidate_formats import proven_lower_video_format
 
 
@@ -49,6 +50,7 @@ def discard_quality_candidate(app, directory: Path, candidate_path: Optional[str
             candidate.unlink()
         for subtitle in matching_download_subtitles(candidate).values():
             subtitle.unlink()
+        remove_candidate_title(candidate)
         if not any(directory.iterdir()):
             directory.rmdir()
     except OSError as error:
@@ -228,6 +230,7 @@ def handle_successful_attempt(
             if not plain_download_path(quality_candidate_dir, directory=True):
                 raise OSError('The quality candidate directory is not a regular directory')
             source_candidate = Path(temp_video_path)
+            full_title = original_download_title(source_candidate)
             target = quality_candidate_dir / resume_media_title(source_candidate, download_temp_dir)
             subtitles = matching_download_subtitles(source_candidate)
             with app.file_lock:
@@ -236,6 +239,12 @@ def handle_successful_attempt(
                 elif target.exists():
                     target = app.make_unique_media_path(target)
                 publish_download_files(app, source_candidate, target, subtitles, shutil.move)
+                if full_title:
+                    try:
+                        save_candidate_title(target, full_title)
+                    except OSError as error:
+                        app.record_problem("Не удалось сохранить исходное название", "WARNING",
+                                           "candidate_title_metadata_failed", {}, error)
             discard_quality_candidate(app, quality_candidate_dir, best_candidate_path)
             best_candidate_path = str(target)
             best_candidate_height = candidate_score
